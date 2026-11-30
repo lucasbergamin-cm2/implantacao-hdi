@@ -381,9 +381,10 @@ def selecao(fig: go.Figure, chave: str, eixo: str = "x") -> list:
 
 def lista(df: pd.DataFrame, colunas: list, chave: str, altura: int = 320, extra: dict | None = None) -> None:
     config = {"Link": COL_LINK, "Data Criacao": COL_CRIADO, **(extra or {})}
-    for c in colunas:
-        if c.startswith("Data") or c in ("Inicio Hypercare", "Primeiro uso", "Status desde"):
-            config.setdefault(c, st.column_config.DateColumn(c, format="DD/MM/YYYY"))
+    rotulos = {"Início": "Início previsto", "Fim": "Fim previsto"}
+    for c in colunas:  # toda coluna de data aparece como dia/mês/ano, onde quer que a lista seja usada
+        if c in df.columns and pd.api.types.is_datetime64_any_dtype(df[c]):
+            config.setdefault(c, st.column_config.DateColumn(rotulos.get(c, c), format="DD/MM/YYYY"))
     st.dataframe(df[colunas], hide_index=True, height=min(altura, 38 + 35 * max(len(df), 1)), key=chave,
                  column_config=config)
 
