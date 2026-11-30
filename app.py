@@ -1099,8 +1099,10 @@ with aba_analista:
 
 # ---------- Por regional ----------
 with aba_regional:
-    st.caption("Regional da rede de vendas de quem abriu o card (relator), pelo gestores.csv. \"Não é da rede\": "
-               "relator fora da rede (concessionária, time interno ou pessoa sem cadastro na rede).")
+    st.caption("Regional da rede de vendas de quem abriu o card (relator), pelo gestores.csv. Quem está fora da "
+               "rede aparece pela origem do e-mail: \"Brazzo fora da lista da rede\" (falta no gestores.csv), "
+               "\"Revise (interno)\", \"Concessionária / cliente\", \"Formulário automático\" ou "
+               "\"Sem e-mail visível no Jira\".")
     em_andamento = impl[impl["Aberto"] & (impl["Quadro"] != "Outros")]
     sem_uso_alerta = alertas_entrada[f"Onboarding sem uso há {DIAS_ALERTA_ENTRADA}+ dias"][0]
     finalizados_per = impl[(impl["Status"] == "Implantação Finalizada") & impl["Data Resolucao"].between(ini_ts, fim_ts)]
