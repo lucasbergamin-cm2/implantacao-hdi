@@ -122,6 +122,26 @@ div[class*="st-key-card_"] {{ background: #fff; border-radius: 12px; padding: 16
 .hm tbody td.rot {{ box-shadow: inset 0 -1px 0 {CINZA}; }}
 .hm tfoot td {{ font-weight: 700; box-shadow: inset 0 2px 0 #D5DEE2 !important; }}
 
+.cal-wrap {{ overflow-x: auto; }}
+.cal {{ display: grid; grid-template-columns: repeat(7, minmax(110px, 1fr)); gap: 5px; min-width: 780px; }}
+.cal-h {{ font-size: 12px; font-weight: 600; color: {TINTA_SUAVE}; text-align: center; padding: 2px 0 4px; }}
+.cal-d {{ background: #fff; border: 1px solid #E3E9ED; border-radius: 8px; min-height: 96px; padding: 4px 5px 6px; }}
+.cal-d.vazio {{ background: transparent; border: 0; }}
+.cal-d.hoje {{ border: 2px solid {AZUL}; }}
+.cal-d.fds {{ background: #F7F9FA; }}
+.cal-n {{ font-size: 12px; font-weight: 600; color: {TINTA_SUAVE}; }}
+.cal-d.hoje .cal-n {{ color: {AZUL}; }}
+.chip {{ display: block; font-size: 11.5px; line-height: 1.35; padding: 2px 6px; margin-top: 3px; border-radius: 5px;
+         white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-decoration: none !important; }}
+.chip.atrasada {{ background: #FADBD8; color: {ALERTA} !important; }}
+.chip.andamento {{ background: #D6EEF3; color: {AZUL_ESCURO} !important; }}
+.chip.proxima {{ background: #EEF6C6; color: #4E5C07 !important; }}
+.chip.agendada {{ background: #EEF1F3; color: {TINTA} !important; }}
+.chip-mais {{ font-size: 11px; color: {TINTA_SUAVE}; margin-top: 3px; }}
+.cal-leg {{ display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; color: {TINTA_SUAVE}; margin: 4px 0 10px; }}
+.cal-leg span::before {{ content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px;
+                         margin-right: 5px; vertical-align: -1px; background: var(--c); }}
+
 .login {{ max-width: 460px; margin: 8vh auto 0; background: #fff; border-radius: 14px; padding: 28px;
           box-shadow: {SOMBRA}; border-top: 5px solid {AZUL}; }}
 .login h1 {{ font-size: 26px; margin: 0 0 6px; padding: 0; color: {TINTA}; }}
@@ -168,7 +188,8 @@ def exigir_acesso() -> None:
 # =============================================================================
 DATAS_IMPL = ["Data Criacao", "Data Onboarding", "Data Resolucao", "Status desde", "Data Ativacao",
               "Data Primeiro Uso (Jira)", "Data Hypercare", "Entrada Hypercare", "Saida Hypercare",
-              "DATA_IMPLANTACAO", "DATA_PRIMEIRO_ATENDIMENTO", "DATA_ULTIMO_ATENDIMENTO"]
+              "DATA_IMPLANTACAO", "DATA_PRIMEIRO_ATENDIMENTO", "DATA_ULTIMO_ATENDIMENTO",
+              "Inicio Presencial (previsto)", "Final Presencial (previsto)", "Entrada Presencial"]
 TEXTO_IMPL = ["Status", "Request Type", "Resumo", "Relator", "Responsável", "UF", "Cidade", "Marca",
               "Houve retrabalho", "Classificacao retrabalho", "Pesquisa recebida", "Avaliacao 7 dias",
               "Avaliacao 15 dias", "Avaliacao 30 dias", "Revenda_Banco", "Alerta_Cadastro"]
@@ -421,6 +442,54 @@ sup_per = sup[sup["Data Criacao"].between(ini_ts, fim_ts)]
 hoje = agora().normalize()
 
 # ---------- Alertas de entrada ----------
+# ---------- Agenda da implantação presencial ----------
+SITUACOES_AGENDA = {"Atrasada": "atrasada", "Em andamento": "andamento", "Próximos 7 dias": "proxima",
+                    "Agendada": "agendada"}
+
+
+def preparar_agenda() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(agenda, em presencial sem data).
+
+    Entra na agenda todo card com data prevista preenchida (qualquer status) que ainda NÃO saiu da
+    Implantação Presencial. Ao sair dela (termo, onboarding…), o card deixa a agenda.
+    """
+    tem_data = impl["Inicio Presencial (previsto)"].notna() | impl["Final Presencial (previsto)"].notna()
+    nao_saiu = (impl["Status"] == "Implantação Presencial") | impl["Data Ativacao"].isna()
+    ag = impl[tem_data & nao_saiu & ~impl["Status"].isin(ENCERRADOS)].copy()
+    ag["Início"] = ag["Inicio Presencial (previsto)"].fillna(ag["Final Presencial (previsto)"])
+    ag["Fim"] = ag["Final Presencial (previsto)"].fillna(ag["Início"])
+    ag["Situação"] = np.select(
+        [ag["Fim"] < hoje, ag["Início"] <= hoje, ag["Início"] <= hoje + timedelta(days=7)],
+        ["Atrasada", "Em andamento", "Próximos 7 dias"], default="Agendada")
+    ag["Dias de atraso"] = np.where(ag["Situação"] == "Atrasada", (hoje - ag["Fim"]).dt.days, np.nan)
+    ag["Dias para começar"] = np.where(ag["Início"] > hoje, (ag["Início"] - hoje).dt.days, np.nan)
+    # Começa em até 3 dias e o card ainda está numa etapa anterior à presencial
+    ag["Atenção"] = np.where((ag["Dias para começar"] <= 3) & (ag["Status"] != "Implantação Presencial"),
+                             "Começa em breve e ainda está em " + ag["Status"], "")
+    sem_data = impl[(impl["Status"] == "Implantação Presencial") & ~tem_data].copy()
+    sem_data["Dias na presencial"] = (hoje - sem_data["Entrada Presencial"].fillna(sem_data["Status desde"])).dt.days
+    return ag, sem_data
+
+
+def calendario_html(ag: pd.DataFrame, mes: pd.Period) -> str:
+    dias = pd.date_range(mes.start_time, mes.end_time.normalize(), freq="D")
+    cab = "".join(f"<div class='cal-h'>{d}</div>" for d in ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"])
+    celulas = ["<div class='cal-d vazio'></div>"] * dias[0].weekday()
+    for d in dias:
+        ev = ag[(ag["Início"] <= d) & (ag["Fim"] >= d)].sort_values("Início")
+        chips = "".join(
+            f"<a class='chip {SITUACOES_AGENDA[r['Situação']]}' href='{html.escape(r['Link'])}' target='_blank' "
+            f"title='{html.escape(str(r['Revenda']))} | {html.escape(r['Status'])}'>{html.escape(str(r['Revenda'])[:26])}</a>"
+            for _, r in ev.head(4).iterrows())
+        mais = f"<div class='chip-mais'>+{len(ev) - 4} mais</div>" if len(ev) > 4 else ""
+        classes = "cal-d" + (" hoje" if d == hoje else "") + (" fds" if d.weekday() >= 5 else "")
+        celulas.append(f"<div class='{classes}'><div class='cal-n'>{d.day}</div>{chips}{mais}</div>")
+    legenda = "".join(f"<span style='--c:{c}'>{s}</span>" for s, c in
+                      [("Atrasada", "#FADBD8"), ("Em andamento", "#D6EEF3"), ("Próximos 7 dias", "#EEF6C6"),
+                       ("Agendada", "#EEF1F3")])
+    return f"<div class='cal-leg'>{legenda}</div><div class='cal-wrap'><div class='cal'>{cab}{''.join(celulas)}</div></div>"
+
+
 def calcular_alertas() -> dict:
     """Listas de cards que merecem atenção imediata (situação atual, com os filtros da barra lateral)."""
     onb = impl[impl["Status"].isin(QUADROS["4. Onboarding"]) & impl["Aberto"]].copy()
@@ -458,6 +527,9 @@ def calcular_alertas() -> dict:
         "Suporte com SLA de resolução estourado": (
             sup_estourado.sort_values("Dias em aberto", ascending=False),
             ["Link", "Resumo", "Motivo", "Status", "Dias em aberto", "Responsável"]),
+        "Implantações presenciais com data vencida": (
+            agenda[agenda["Situação"] == "Atrasada"].sort_values("Dias de atraso", ascending=False),
+            ["Link", "Revenda", "Status", "Início", "Fim", "Dias de atraso", "Responsável", "Relator"]),
         "Alertas de cadastro no banco": (
             cadastro, ["Link", "Resumo", "Status", "Alerta_Cadastro", "Relator"]),
     }
@@ -475,6 +547,7 @@ def popup_alertas(alertas: dict) -> None:
         st.rerun()
 
 
+agenda, presencial_sem_data = preparar_agenda()
 alertas_entrada = calcular_alertas()
 total_tipos = sum(1 for df, _ in alertas_entrada.values() if len(df))
 if total_tipos:
@@ -489,9 +562,9 @@ st.markdown(
     f"<div class='lido'>Base lida às {lido_em:%H:%M}</div></div>",
     unsafe_allow_html=True,
 )
-aba_funil, aba_onb, aba_sup, aba_uso, aba_analista, aba_cards = st.tabs(
-    ["Funil (Quadros 2 a 4)", "Onboarding (Quadro 4)", "Suporte (Quadro 5)", "Uso da ferramenta", "Por analista",
-     "Cards"])
+aba_funil, aba_agenda, aba_onb, aba_sup, aba_uso, aba_analista, aba_cards = st.tabs(
+    ["Funil (Quadros 2 a 4)", "Agenda presencial", "Onboarding (Quadro 4)", "Suporte (Quadro 5)",
+     "Uso da ferramenta", "Por analista", "Cards"])
 
 # ---------- Funil ----------
 with aba_funil:
@@ -582,6 +655,50 @@ with aba_funil:
               dict(t="30 dias ou mais", v=num((par["Faixa"] == "30 dias ou mais").sum()), c=ALERTA)])
         lista(par.sort_values("Dias no status atual", ascending=False),
               ["Link", "Resumo", "Status", "Dias no status atual", "Faixa", "Status desde", "Relator", "UF"], "l_alerta")
+
+# ---------- Agenda presencial ----------
+with aba_agenda:
+    st.caption("Cards com data prevista de implantação presencial (campos \"Início\" e \"Final da Implantação\", "
+               "preenchidos na abertura), em qualquer status, até saírem da Implantação Presencial. A data é uma "
+               "previsão: as atrasadas são as que precisam de nova data.")
+    contagem = agenda["Situação"].value_counts()
+    kpis([
+        dict(t="Atrasadas", v=num(contagem.get("Atrasada", 0)), c=ALERTA),
+        dict(t="Em andamento hoje", v=num(contagem.get("Em andamento", 0)), c=AZUL),
+        dict(t="Próximos 7 dias", v=num(contagem.get("Próximos 7 dias", 0)), c=LIMA_ESCURO),
+        dict(t="Agendadas depois", v=num(contagem.get("Agendada", 0)), c=CIANO),
+        dict(t="Em presencial sem data", v=num(len(presencial_sem_data)), c=AZUL_ESCURO),
+    ])
+
+    with card("ag_cal", "Calendário", "Clique numa revenda para abrir o card no Jira"):
+        meses_ag = pd.period_range(min(hoje, agenda["Início"].min()) if len(agenda) else hoje,
+                                   max(hoje, agenda["Fim"].max()) if len(agenda) else hoje, freq="M")
+        meses_ag = [m for m in meses_ag if m >= hoje.to_period("M") - 3]  # no máximo 3 meses para trás
+        mes_sel = st.selectbox("Mês", meses_ag, index=meses_ag.index(hoje.to_period("M")),
+                               format_func=lambda m: rotulo_mes(m.to_timestamp()), key="ag_mes")
+        st.markdown(calendario_html(agenda, mes_sel), unsafe_allow_html=True)
+
+    cols_ag = ["Link", "Revenda", "Status", "Início", "Fim", "Responsável", "Relator", "UF"]
+    extra_ag = {"Início": st.column_config.DateColumn("Início previsto", format="DD/MM/YYYY"),
+                "Fim": st.column_config.DateColumn("Fim previsto", format="DD/MM/YYYY"),
+                "Dias de atraso": st.column_config.NumberColumn(format="%d"),
+                "Dias para começar": st.column_config.NumberColumn(format="%d")}
+    with card("ag_atr", "Atrasadas: cobrar nova data", "A data prevista já passou e o card ainda não saiu da "
+              "Implantação Presencial"):
+        atr = agenda[agenda["Situação"] == "Atrasada"].sort_values("Dias de atraso", ascending=False)
+        if atr.empty:
+            st.success("Nenhuma implantação presencial atrasada.")
+        else:
+            lista(atr, cols_ag[:5] + ["Dias de atraso"] + cols_ag[5:], "l_ag_atr", extra=extra_ag)
+    with card("ag_prox", "Em andamento e próximas", "Da mais próxima para a mais distante"):
+        prox = agenda[agenda["Situação"] != "Atrasada"].sort_values("Início")
+        lista(prox, cols_ag[:5] + ["Situação", "Dias para começar", "Atenção"] + cols_ag[5:], "l_ag_prox",
+              altura=420, extra=extra_ag)
+    with card("ag_sem", "Em Implantação Presencial sem data prevista",
+              "Estão na etapa, mas os campos de data estão vazios"):
+        lista(presencial_sem_data.sort_values("Dias na presencial", ascending=False),
+              ["Link", "Revenda", "Dias na presencial", "Responsável", "Relator", "UF"], "l_ag_sem")
+
 
 # ---------- Onboarding ----------
 with aba_onb:
