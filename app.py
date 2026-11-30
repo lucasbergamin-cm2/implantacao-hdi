@@ -406,6 +406,13 @@ except Exception as e:
     st.button("Tentar de novo", on_click=carregar.clear)
     st.stop()
 
+# Colunas novas podem faltar numa leitura antiga guardada em cache (ou antes de o script gravá-las):
+# completa aqui, fora do cache, para o app nunca quebrar por isso.
+for _df, _cols in ((impl_todos, TEXTO_IMPL), (sup_todos, TEXTO_SUP)):
+    for _c in _cols:
+        if _c not in _df.columns:
+            _df[_c] = "Não Informado"
+
 with st.sidebar:
     st.caption(f"Conectado como {st.user.email}")
     slot_alertas = st.container()  # botão "⚠️ N alertas", preenchido depois de aplicar os filtros
