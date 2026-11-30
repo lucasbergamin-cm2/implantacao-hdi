@@ -190,13 +190,13 @@ DATAS_IMPL = ["Data Criacao", "Data Onboarding", "Data Resolucao", "Status desde
               "Data Primeiro Uso (Jira)", "Data Hypercare", "Entrada Hypercare", "Saida Hypercare",
               "DATA_IMPLANTACAO", "DATA_PRIMEIRO_ATENDIMENTO", "DATA_ULTIMO_ATENDIMENTO",
               "Inicio Presencial (previsto)", "Final Presencial (previsto)", "Entrada Presencial"]
-TEXTO_IMPL = ["Status", "Request Type", "Resumo", "Relator", "Responsável", "UF", "Cidade", "Marca",
+TEXTO_IMPL = ["Status", "Request Type", "Resumo", "Relator", "Regional", "Tipo Relator", "Responsável", "UF", "Cidade", "Marca",
               "Houve retrabalho", "Classificacao retrabalho", "Pesquisa recebida", "Avaliacao 7 dias",
               "Avaliacao 15 dias", "Avaliacao 30 dias", "Revenda_Banco", "Alerta_Cadastro"]
 NUM_IMPL = ["Dias no status atual", "Total retrabalho", "Nota geral", "Satisfacao portal", "DIAS_IMPLANT_ATE_1O_ATEND",
             "QTD_ATENDIMENTO_CHECKLIST", "QTD_ATENDIMENTO_CHECKLIST_ACUMULADA", "QTD_ATENDIMENTO_ORCAMENTO",
             "QTD_ATENDIMENTO_ORCAMENTO_ACUMULADO", "QTD_OS", "QTD_OS_ACUMULADA"]
-TEXTO_SUP = ["Resumo", "Status", "Status categoria", "Prioridade", "Request Type", "Motivo", "Relator",
+TEXTO_SUP = ["Resumo", "Status", "Status categoria", "Prioridade", "Request Type", "Motivo", "Relator", "Regional",
              "Responsável", "UF", "Marca", "SLA_1a_Resposta_Violado", "SLA_Resolucao_Violado"]
 NUM_SUP = ["SLA_1a_Resposta_h", "Tempo_1a_Resposta_h", "Tempo_Restante_1a_Resposta_h", "SLA_Resolucao_h",
            "Tempo_Resolucao_h", "Tempo_Restante_Resolucao_h", "Satisfacao portal"]
@@ -420,7 +420,8 @@ with st.sidebar:
         opcoes = sorted(set(impl_todos[coluna]) | set(sup_todos[coluna] if coluna in sup_todos else []))
         return st.multiselect(rotulo, opcoes, placeholder="Todos")
 
-    f_marca, f_uf, f_relator = multi("Marca", "Marca"), multi("UF", "UF"), multi("Relator", "Relator")
+    f_marca, f_uf = multi("Marca", "Marca"), multi("UF", "UF")
+    f_regional, f_relator = multi("Regional", "Regional"), multi("Relator", "Relator")
     st.divider()
     if st.button("Recarregar dados", use_container_width=True):
         carregar.clear()
@@ -429,7 +430,7 @@ with st.sidebar:
 
 
 def filtrar(df: pd.DataFrame) -> pd.DataFrame:
-    for col, sel in (("Marca", f_marca), ("UF", f_uf), ("Relator", f_relator)):
+    for col, sel in (("Marca", f_marca), ("UF", f_uf), ("Regional", f_regional), ("Relator", f_relator)):
         if sel and col in df.columns:
             df = df[df[col].isin(sel)]
     return df
@@ -563,9 +564,9 @@ st.markdown(
     f"<div class='lido'>Base lida às {lido_em:%H:%M}</div></div>",
     unsafe_allow_html=True,
 )
-aba_funil, aba_agenda, aba_onb, aba_sup, aba_uso, aba_analista, aba_cards = st.tabs(
+aba_funil, aba_agenda, aba_onb, aba_sup, aba_uso, aba_analista, aba_regional, aba_cards = st.tabs(
     ["Funil (Quadros 2 a 4)", "Agenda presencial", "Onboarding (Quadro 4)", "Suporte (Quadro 5)",
-     "Uso da ferramenta", "Por analista", "Cards"])
+     "Uso da ferramenta", "Por analista", "Por regional", "Cards"])
 
 # ---------- Funil ----------
 with aba_funil:
@@ -1087,6 +1088,50 @@ with aba_analista:
                                         "1ª resposta no SLA": COL_PCT_BARRA, "Resolução no SLA": COL_PCT_BARRA,
                                         "Média 1ª resposta (h)": st.column_config.NumberColumn(format="%.1f"),
                                         "Média resolução (h)": st.column_config.NumberColumn(format="%.1f")})
+
+
+# ---------- Por regional ----------
+with aba_regional:
+    st.caption("Regional da rede de vendas de quem abriu o card (relator), pelo gestores.csv. \"Não é da rede\": "
+               "relator fora da rede (concessionária, time interno ou pessoa sem cadastro na rede).")
+    em_andamento = impl[impl["Aberto"] & (impl["Quadro"] != "Outros")]
+    sem_uso_alerta = alertas_entrada[f"Onboarding sem uso há {DIAS_ALERTA_ENTRADA}+ dias"][0]
+    finalizados_per = impl[(impl["Status"] == "Implantação Finalizada") & impl["Data Resolucao"].between(ini_ts, fim_ts)]
+    tab_r = pd.DataFrame({
+        "Em andamento": em_andamento.groupby("Regional").size(),
+        f"Parados {DIAS_ALERTA}+ dias": em_andamento[em_andamento["Dias no status atual"] >= DIAS_ALERTA]
+        .groupby("Regional").size(),
+        "Criados no período": impl_per.groupby("Regional").size(),
+        "Finalizados no período": finalizados_per.groupby("Regional").size(),
+        f"Onboarding sem uso {DIAS_ALERTA_ENTRADA}+ dias": sem_uso_alerta.groupby("Regional").size(),
+        "Presenciais atrasadas": agenda[agenda["Situação"] == "Atrasada"].groupby("Regional").size(),
+        "Suporte no período": sup_per.groupby("Regional").size(),
+    }).fillna(0).astype(int).sort_values("Em andamento", ascending=False).rename_axis("Regional").reset_index()
+
+    with card("rg_graf", "Implantações em andamento por regional", "Quadros 2 a 4, por etapa. Clique numa barra "
+              "para ver os cards da regional"):
+        if em_andamento.empty:
+            st.info("Nenhuma implantação em andamento com esses filtros.")
+        else:
+            ordem_rg = tab_r["Regional"].tolist()
+            fig = go.Figure()
+            for q, cor in COR_QUADRO.items():
+                v = em_andamento[em_andamento["Quadro"] == q].groupby("Regional").size().reindex(ordem_rg, fill_value=0)
+                fig.add_bar(name=q, x=v.index, y=v.values, marker_color=cor)
+            fig.update_layout(barmode="stack")
+            fig.update_xaxes(tickangle=-25)
+            clicados = selecao(estilo(fig, 340, legenda=True, y_titulo="Cards"), "g_regional")
+            rg_sel = clicados[0] if clicados else None
+            sel = em_andamento[em_andamento["Regional"] == rg_sel] if rg_sel else em_andamento
+            st.caption(f"{rg_sel or 'Todas as regionais'} ({num(len(sel))} cards)")
+            lista(sel.sort_values("Dias no status atual", ascending=False),
+                  ["Link", "Resumo", "Regional", "Relator", "Status", "Quadro", "Dias no status atual", "UF"],
+                  "l_regional")
+
+    with card("rg_tab", "Resumo por regional", f"\"No período\": de {ini:%d/%m/%Y} a {fim:%d/%m/%Y}. Os demais "
+              "números são a situação atual"):
+        st.dataframe(tab_r, hide_index=True, key="t_regional",
+                     column_config={c: st.column_config.NumberColumn(format="%d") for c in tab_r.columns[1:]})
 
 
 # ---------- Cards ----------
