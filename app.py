@@ -12,7 +12,7 @@ import streamlit as st
 
 try:  # busca que filtra a cada tecla; sem o pacote, cai no campo padrão (filtra ao dar Enter)
     from st_keyup import st_keyup
-except ImportError:
+except Exception:  # pacote ausente ou incompatível com a versão do Streamlit
     st_keyup = None
 
 st.set_page_config(page_title="Implantação", page_icon="🚀", layout="wide")
@@ -62,6 +62,22 @@ ORDEM_STATUS = [s for lista in QUADROS.values() for s in lista]
 ORDEM_ETAPAS_SLA = ["Aguardando termo assinado", "Fila Implantação", "Configuração de ambiente", "Integração",
                     "Validação", "Validação de Checklist", "Implantação presencial", "Dependência externa",
                     "Fila Onboarding", "Kickoff", "Treinamento", "Hypercare", "Certificação", "Handoff"]
+# Filas que não entram nos alertas de parado nem no tempo médio por fila
+FILAS_FORA_ALERTA = {"BackOffice"}
+# Quem é responsável por cada fila (linha do tempo por responsável). BackOffice fica de fora.
+RESPONSAVEL_STATUS = {
+    "Representante / cliente": ["Aguardando Dados do Cliente", "Atualizar Dados", "Pendente", "Pendência Solicitante",
+                                "Pendência Cliente"],
+    "Jurídico": ["Implantação Sem Contrato", "Cadastro de Parceiro", "Analisar/Qualificar Dados", "Liberado Jurídico",
+                 "Documento Recusado", "Em Assinatura [E]", "Aguardando Termo Assinado"],
+    "Implantação": ["Análise de Implantação", "Fila de Implantação", "Configuração de ambiente", "Validação de Ambiente",
+                    "Integração", "Validação Checklist de Implantação", "Implantação Presencial", "Fila Onboarding",
+                    "Kickoff", "Treinamento", "Hypercare", "Certificação", "Handoff"],
+    "Externo (DMS / terceiros)": ["Dependência externa", "Pendência DMS"],
+}
+RESPONSAVEL_DO_STATUS = {s: r for r, lista in RESPONSAVEL_STATUS.items() for s in lista}
+CORES_RESP = {"Representante / cliente": LIMA_ESCURO, "Jurídico": "#E0A100", "Implantação": AZUL,
+              "Externo (DMS / terceiros)": "#9DB4BF"}
 ENCERRADOS = {"Implantação Finalizada", "Implantação Cancelada", "Implantação Não Autorizada", "Fechado Sem Resposta",
               "Resolvido", "Transferido para o Suporte"}
 
@@ -137,7 +153,10 @@ div[class*="st-key-card_"] {{ background: #fff; border-radius: 12px; padding: 16
 .chip.andamento {{ background: #D6EEF3; color: {AZUL_ESCURO} !important; }}
 .chip.proxima {{ background: #EEF6C6; color: #4E5C07 !important; }}
 .chip.agendada {{ background: #EEF1F3; color: {TINTA} !important; }}
-.chip-mais {{ font-size: 11px; color: {TINTA_SUAVE}; margin-top: 3px; }}
+.chip-mais {{ font-size: 11px; color: {AZUL}; margin-top: 3px; cursor: pointer; font-weight: 600; }}
+details.cal-mais > summary {{ list-style: none; }}
+details.cal-mais > summary::-webkit-details-marker {{ display: none; }}
+details.cal-mais[open] > summary {{ color: {TINTA_SUAVE}; }}
 .cal-leg {{ display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; color: {TINTA_SUAVE}; margin: 4px 0 10px; }}
 .cal-leg span::before {{ content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px;
                          margin-right: 5px; vertical-align: -1px; background: var(--c); }}
@@ -486,11 +505,13 @@ def calendario_html(ag: pd.DataFrame, mes: pd.Period) -> str:
     celulas = ["<div class='cal-d vazio'></div>"] * dias[0].weekday()
     for d in dias:
         ev = ag[(ag["Início"] <= d) & (ag["Fim"] >= d)].sort_values("Início")
-        chips = "".join(
+        chip = lambda r: (  # noqa: E731
             f"<a class='chip {SITUACOES_AGENDA[r['Situação']]}' href='{html.escape(r['Link'])}' target='_blank' "
-            f"title='{html.escape(str(r['Revenda']))} | {html.escape(r['Status'])}'>{html.escape(str(r['Revenda'])[:26])}</a>"
-            for _, r in ev.head(4).iterrows())
-        mais = f"<div class='chip-mais'>+{len(ev) - 4} mais</div>" if len(ev) > 4 else ""
+            f"title='{html.escape(str(r['Revenda']))} | {html.escape(r['Status'])}'>{html.escape(str(r['Revenda'])[:26])}</a>")
+        chips = "".join(chip(r) for _, r in ev.head(4).iterrows())
+        # "+N mais" é clicável: abre as demais revendas do dia dentro da própria célula
+        mais = (f"<details class='cal-mais'><summary class='chip-mais'>+{len(ev) - 4} mais</summary>"
+                + "".join(chip(r) for _, r in ev.iloc[4:].iterrows()) + "</details>") if len(ev) > 4 else ""
         classes = "cal-d" + (" hoje" if d == hoje else "") + (" fds" if d.weekday() >= 5 else "")
         celulas.append(f"<div class='{classes}'><div class='cal-n'>{d.day}</div>{chips}{mais}</div>")
     legenda = "".join(f"<span style='--c:{c}'>{s}</span>" for s, c in
@@ -499,16 +520,21 @@ def calendario_html(ag: pd.DataFrame, mes: pd.Period) -> str:
     return f"<div class='cal-leg'>{legenda}</div><div class='cal-wrap'><div class='cal'>{cab}{''.join(celulas)}</div></div>"
 
 
+ALERTA_SEM_USO = f"Implantação presencial sem uso há {DIAS_ALERTA_ENTRADA}+ dias"
+ALERTA_PARADOS = f"Parados na mesma fila há {DIAS_PARADO_CRITICO}+ dias"
+
+
 def calcular_alertas() -> dict:
     """Listas de cards que merecem atenção imediata (situação atual, com os filtros da barra lateral)."""
-    onb = impl[impl["Status"].isin(QUADROS["4. Onboarding"]) & impl["Aberto"]].copy()
-    inicio_onb = onb["Data Onboarding"].fillna(onb["Status desde"])
-    onb["Dias em onboarding"] = (hoje - inicio_onb).dt.days
+    # Revendas em Implantação Presencial que ainda não usam a ferramenta
+    onb = impl[(impl["Status"] == "Implantação Presencial") & impl["Aberto"]].copy()
+    inicio_onb = onb["Entrada Presencial"].fillna(onb["Status desde"])
+    onb["Dias na presencial"] = (hoje - inicio_onb).dt.days
     ultimo = onb["DATA_ULTIMO_ATENDIMENTO"].where(onb["DATA_ULTIMO_ATENDIMENTO"] <= hoje)
     onb["Dias sem uso"] = (hoje - ultimo).dt.days
     nunca = onb["DATA_PRIMEIRO_ATENDIMENTO"].isna()
     onb["Situação de uso"] = np.where(nunca, "Nunca usou", "Sem atendimento recente")
-    sem_uso = onb[(nunca & (onb["Dias em onboarding"] >= DIAS_ALERTA_ENTRADA))
+    sem_uso = onb[(nunca & (onb["Dias na presencial"] >= DIAS_ALERTA_ENTRADA))
                   | (onb["Dias sem uso"] >= DIAS_ALERTA_ENTRADA)]
 
     hyp = impl[(impl["Status"] == "Hypercare") & impl["Inicio Hypercare"].notna()].copy()
@@ -518,19 +544,19 @@ def calcular_alertas() -> dict:
         ", ".join(f"{m} dias" for m in (7, 15, 30) if d >= m and r[f"Avaliacao {m} dias"] != "Sim") or "—"
         for d, (_, r) in zip(hyp["Dias em Hypercare"], hyp.iterrows())]
 
-    parados = impl[impl["Aberto"] & (impl["Quadro"] != "Outros")
+    parados = impl[impl["Aberto"] & (impl["Quadro"] != "Outros") & ~impl["Status"].isin(FILAS_FORA_ALERTA)
                    & (impl["Dias no status atual"] >= DIAS_PARADO_CRITICO)]
     sup_estourado = sup[sup["Aberto"] & (sup["Tempo_Restante_Resolucao_h"] < 0)].copy()
     sup_estourado["Dias em aberto"] = (hoje - sup_estourado["Data Criacao"]).dt.days
     cadastro = impl[impl["Alerta_Cadastro"] != "Não Informado"]
     return {
-        f"Onboarding sem uso há {DIAS_ALERTA_ENTRADA}+ dias": (
-            sem_uso.sort_values("Dias em onboarding", ascending=False),
-            ["Link", "Revenda", "Status", "Situação de uso", "Dias em onboarding", "Dias sem uso", "Relator", "UF"]),
+        ALERTA_SEM_USO: (
+            sem_uso.sort_values("Dias na presencial", ascending=False),
+            ["Link", "Revenda", "Status", "Situação de uso", "Dias na presencial", "Dias sem uso", "Relator", "UF"]),
         f"Em Hypercare há {DIAS_ALERTA_ENTRADA}+ dias": (
             hyp.sort_values("Dias em Hypercare", ascending=False),
             ["Link", "Resumo", "Inicio Hypercare", "Dias em Hypercare", "Avaliações pendentes", "Relator", "UF"]),
-        f"Parados na mesma fila há {DIAS_PARADO_CRITICO}+ dias": (
+        ALERTA_PARADOS: (
             parados.sort_values("Dias no status atual", ascending=False),
             ["Link", "Resumo", "Status", "Dias no status atual", "Responsável", "Relator"]),
         "Suporte com SLA de resolução estourado": (
@@ -550,6 +576,11 @@ def popup_alertas(alertas: dict) -> None:
     st.markdown(f"**{len(ativos)} tipo(s) de alerta** com cards que precisam de atenção. Clique para ver a lista.")
     for i, (titulo, (df, cols)) in enumerate(ativos.items()):
         with st.expander(f"{titulo}: {num(len(df))}"):
+            if titulo == ALERTA_PARADOS:
+                filas = st.multiselect("Fila", ordenar(df["Status"], ORDEM_STATUS), placeholder="Todas as filas",
+                                       key="pop_filas")
+                df = df[df["Status"].isin(filas)] if filas else df
+                st.caption(f"{num(len(df))} cards")
             lista(df, cols, f"pop_{i}", altura=360)
     st.caption("Os mesmos dados estão nas abas Funil, Onboarding, Suporte e Uso da ferramenta.")
     if st.button("Entendi", type="primary"):
@@ -578,7 +609,7 @@ aba_funil, aba_agenda, aba_onb, aba_sup, aba_uso, aba_analista, aba_regional, ab
 # ---------- Funil ----------
 with aba_funil:
     abertos = impl[impl["Aberto"] & (impl["Quadro"] != "Outros")]  # só os Quadros 2, 3 e 4
-    parados = abertos[abertos["Dias no status atual"] >= DIAS_ALERTA]
+    parados = abertos[(abertos["Dias no status atual"] >= DIAS_ALERTA) & ~abertos["Status"].isin(FILAS_FORA_ALERTA)]
     kpis([dict(t="Em andamento", v=num(len(abertos)))]
          + [dict(t=q, v=num((abertos["Quadro"] == q).sum()), c=COR_QUADRO[q]) for q in QUADROS]
          + [dict(t=f"Parados há {DIAS_ALERTA}+ dias", v=num(len(parados)), c=ALERTA)])
@@ -599,7 +630,7 @@ with aba_funil:
               "Dias, entre os cards criados no período que passaram pela fila (inclui os que já saíram). "
               "Clique numa barra para ver os cards"):
         linhas = []
-        for s in ORDEM_STATUS:
+        for s in [s for s in ORDEM_STATUS if s not in FILAS_FORA_ALERTA]:
             col = f"Horas em '{s}'"
             if col in impl_per.columns:
                 passou = impl_per[impl_per[col] > 0]
@@ -655,8 +686,13 @@ with aba_funil:
 
     with card("q_alerta", "4. Alerta de chamado parado na mesma fila",
               "Chamados abertos sem trocar de fila, do mais antigo para o mais recente"):
-        limite = st.slider("Dias sem sair da fila", 3, 60, DIAS_ALERTA, key="lim_alerta")
-        par = abertos[abertos["Dias no status atual"] >= limite].copy()
+        c1, c2 = st.columns([1, 2])
+        limite = c1.slider("Dias sem sair da fila", 3, 60, DIAS_ALERTA, key="lim_alerta")
+        sem_bo = abertos[~abertos["Status"].isin(FILAS_FORA_ALERTA)]
+        filas_sel = c2.multiselect("Fila", ordenar(sem_bo["Status"], ORDEM_STATUS), placeholder="Todas as filas",
+                                   key="filas_alerta")
+        par = sem_bo[(sem_bo["Dias no status atual"] >= limite)
+                     & (sem_bo["Status"].isin(filas_sel) if filas_sel else True)].copy()
         par["Faixa"] = pd.cut(par["Dias no status atual"], [-1, 14, 29, np.inf],
                               labels=["7 a 14 dias", "15 a 29 dias", "30 dias ou mais"])
         kpis([dict(t="7 a 14 dias", v=num((par["Faixa"] == "7 a 14 dias").sum()), c=CIANO),
@@ -664,6 +700,59 @@ with aba_funil:
               dict(t="30 dias ou mais", v=num((par["Faixa"] == "30 dias ou mais").sum()), c=ALERTA)])
         lista(par.sort_values("Dias no status atual", ascending=False),
               ["Link", "Resumo", "Status", "Dias no status atual", "Faixa", "Status desde", "Relator", "UF"], "l_alerta")
+
+    with card("q_resp", "5. Linha do tempo por responsável",
+              "Dias em cada fila, na ordem do fluxo, coloridos por quem responde pela etapa. Tempo acumulado: "
+              "se o card voltou a uma fila, os dias somam. Clique numa barra para ver o detalhe do card"):
+        escopo = st.segmented_control("Cards", ["Em andamento", "Finalizados no período"], default="Em andamento",
+                                      key="resp_escopo") or "Em andamento"
+        base_r = (abertos if escopo == "Em andamento" else
+                  impl[(impl["Status"] == "Implantação Finalizada") & impl["Data Resolucao"].between(ini_ts, fim_ts)])
+        fluxo = [s for s in ORDEM_STATUS if s in RESPONSAVEL_DO_STATUS and f"Horas em '{s}'" in impl.columns]
+        dias_st = pd.DataFrame({s: base_r[f"Horas em '{s}'"].fillna(0) / 24 for s in fluxo}, index=base_r.index)
+        dias_resp = pd.DataFrame({r: dias_st[[s for s in fluxo if RESPONSAVEL_DO_STATUS[s] == r]].sum(axis=1)
+                                  for r in RESPONSAVEL_STATUS}, index=base_r.index)
+        total = dias_resp.sum(axis=1)
+        if base_r.empty or total.sum() == 0:
+            st.info("Nenhum card com tempo registrado nesse recorte.")
+        else:
+            kpis([dict(t=f"{r}: média de dias", v=f"{dias_resp[r].mean():.0f}".replace(".", ","), c=CORES_RESP[r],
+                       d=(f"{razao(dias_resp[r].sum(), total.sum()):.0%} do tempo total".replace(".", ","), ""))
+                  for r in RESPONSAVEL_STATUS])
+            n_cards = st.slider("Cards no gráfico (os de maior tempo total)", 10, 80, 25, key="resp_n")
+            top = total.sort_values(ascending=False).head(n_cards).index
+            rot = (base_r.loc[top, "Chamado"] + " · " + base_r.loc[top, "Revenda"].astype(str).str.slice(0, 30)).tolist()
+            fig = go.Figure()
+            mostrados = set()
+            for s in fluxo:
+                r = RESPONSAVEL_DO_STATUS[s]
+                v = dias_st.loc[top, s]
+                if v.sum() == 0:
+                    continue
+                fig.add_bar(y=rot, x=v, orientation="h", name=r, legendgroup=r, showlegend=r not in mostrados,
+                            marker=dict(color=CORES_RESP[r], line=dict(color="#fff", width=0.6)),
+                            customdata=[s] * len(v),
+                            hovertemplate="%{y}<br>%{customdata} (" + r + "): %{x:.1f} dias<extra></extra>")
+                mostrados.add(r)
+            fig.update_layout(barmode="stack")
+            estilo(fig, max(320, 26 * len(top) + 90), legenda=True)
+            fig.update_yaxes(autorange="reversed", automargin=True, showgrid=False)
+            fig.update_layout(margin=dict(l=min(320, 7 * max(len(r_) for r_ in rot))),
+                              legend=dict(orientation="h", y=1.0, yanchor="bottom", x=0, xanchor="left"))
+            fig.update_xaxes(showgrid=True, gridcolor="#EDF1F3", title=dict(text="Dias", font=dict(size=12)))
+            clicados = selecao(fig, "g_resp", eixo="y")
+            tabela_r = base_r[["Link", "Revenda", "Status"]].join(dias_resp.round(0)).assign(**{"Total": total.round(0)})
+            if clicados:
+                idx = top[rot.index(clicados[0])]
+                st.caption(f"Detalhe de **{clicados[0]}**: dias em cada fila")
+                det = (dias_st.loc[idx][dias_st.loc[idx] > 0].round(1).rename("Dias").rename_axis("Fila").reset_index()
+                       .assign(**{"Responsável": lambda d: d["Fila"].map(RESPONSAVEL_DO_STATUS)}))
+                st.dataframe(det, hide_index=True, key="t_resp_det",
+                             column_config={"Dias": st.column_config.NumberColumn(format="%.1f")})
+            lista(tabela_r.sort_values("Total", ascending=False),
+                  ["Link", "Revenda", "Status"] + list(RESPONSAVEL_STATUS) + ["Total"], "l_resp", altura=380,
+                  extra={c: st.column_config.NumberColumn(c, format="%d") for c in list(RESPONSAVEL_STATUS) + ["Total"]})
+
 
 # ---------- Agenda presencial ----------
 with aba_agenda:
@@ -1104,7 +1193,7 @@ with aba_regional:
                "\"Revise (interno)\", \"Concessionária / cliente\", \"Formulário automático\" ou "
                "\"Sem e-mail visível no Jira\".")
     em_andamento = impl[impl["Aberto"] & (impl["Quadro"] != "Outros")]
-    sem_uso_alerta = alertas_entrada[f"Onboarding sem uso há {DIAS_ALERTA_ENTRADA}+ dias"][0]
+    sem_uso_alerta = alertas_entrada[ALERTA_SEM_USO][0]
     finalizados_per = impl[(impl["Status"] == "Implantação Finalizada") & impl["Data Resolucao"].between(ini_ts, fim_ts)]
     tab_r = pd.DataFrame({
         "Em andamento": em_andamento.groupby("Regional").size(),
@@ -1112,7 +1201,7 @@ with aba_regional:
         .groupby("Regional").size(),
         "Criados no período": impl_per.groupby("Regional").size(),
         "Finalizados no período": finalizados_per.groupby("Regional").size(),
-        f"Onboarding sem uso {DIAS_ALERTA_ENTRADA}+ dias": sem_uso_alerta.groupby("Regional").size(),
+        f"Presencial sem uso {DIAS_ALERTA_ENTRADA}+ dias": sem_uso_alerta.groupby("Regional").size(),
         "Presenciais atrasadas": agenda[agenda["Situação"] == "Atrasada"].groupby("Regional").size(),
         "Suporte no período": sup_per.groupby("Regional").size(),
     }).fillna(0).astype(int).sort_values("Em andamento", ascending=False).rename_axis("Regional").reset_index()
