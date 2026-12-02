@@ -151,6 +151,51 @@ details.cal-mais[open] > summary {{ color: {TINTA_SUAVE}; }}
           box-shadow: {SOMBRA}; border-top: 5px solid {AZUL}; }}
 .login h1 {{ font-size: 26px; margin: 0 0 6px; padding: 0; color: {TINTA}; }}
 .login p {{ color: {TINTA_SUAVE}; margin: 0; }}
+
+/* ---------- Apresentação de resultados (aba própria, pronta para imprimir) ---------- */
+.ap-capa {{ background: #0E2A47; border-radius: 14px; padding: 46px 40px 40px; color: #fff; position: relative;
+           overflow: hidden; margin-bottom: 18px; }}
+.ap-capa::after {{ content: ""; position: absolute; right: -60px; top: -60px; width: 220px; height: 220px;
+                  border-radius: 50%; background: {LIMA}; opacity: .9; }}
+.ap-capa .k {{ color: {LIMA}; letter-spacing: .18em; font-size: 12px; font-weight: 700; }}
+.ap-capa h1 {{ color: #fff; font-size: 34px; line-height: 1.15; margin: 10px 0 8px; padding: 0; }}
+.ap-capa p {{ color: #D6E4EC; margin: 0; font-size: 15px; }}
+.ap-sec {{ color: {AZUL}; letter-spacing: .16em; font-size: 11.5px; font-weight: 700; margin: 6px 0 0; }}
+.ap-tit {{ color: {TINTA}; font-size: 24px; font-weight: 700; margin: 2px 0 12px; }}
+.ap-box {{ border-radius: 12px; padding: 14px 18px; font-size: 13.5px; line-height: 1.55; height: 100%; }}
+.ap-box b.t {{ display: block; letter-spacing: .1em; font-size: 11.5px; margin-bottom: 6px; }}
+.ap-box.pos {{ background: #0E2A47; color: #fff; }}
+.ap-box.pos b.t {{ color: {LIMA}; }}
+.ap-box.neg {{ background: #fff; border: 1.5px solid #E0A100; color: {TINTA}; }}
+.ap-box.neg b.t {{ color: #B07D00; }}
+.ap-box.plano {{ background: #FFF6D6; border: 1.5px solid #E0A100; color: {TINTA}; }}
+.ap-box ul {{ margin: 0; padding-left: 18px; }}
+.ap-ind {{ background: #fff; border-radius: 12px; padding: 14px 18px; box-shadow: {SOMBRA}; border: 1.5px solid #E3E9ED;
+          height: 100%; }}
+.ap-ind.ok {{ border-color: {LIMA_ESCURO}; }}
+.ap-ind .h {{ font-weight: 700; font-size: 15px; color: {TINTA}; }}
+.ap-ind .s {{ font-size: 12px; color: {TINTA_SUAVE}; font-style: italic; margin: 2px 0 8px; }}
+.ap-ind .v {{ font-size: 20px; font-weight: 700; color: {AZUL_ESCURO}; }}
+.ap-ind .n {{ font-size: 12px; color: {TINTA_SUAVE}; margin-top: 4px; }}
+.ap-fonte {{ font-size: 11px; color: {TINTA_SUAVE}; margin-top: 4px; }}
+
+/* Botão "Imprimir": a página assume a largura da folha antes de imprimir, para os gráficos caberem */
+body.modo-impressao [data-testid="stSidebar"] {{ display: none !important; }}
+body.modo-impressao [data-testid="stMainBlockContainer"] {{ width: 1040px !important; max-width: 1040px !important;
+                                                           margin: 0 auto !important; }}
+
+@media print {{
+  @page {{ size: A4 landscape; margin: 9mm; }}
+  [data-testid="stSidebar"], [data-testid="stHeader"], [data-testid="stToolbar"], [data-testid="stDecoration"],
+  [data-baseweb="tab-list"], [data-baseweb="tab-border"], [data-baseweb="tab-highlight"], .hdr,
+  [class*="st-key-noprint"], [data-testid="stStatusWidget"] {{ display: none !important; }}
+  .stApp, body {{ background: #fff !important; }}
+  [data-testid="stMainBlockContainer"], .block-container {{ padding: 0 !important; max-width: none !important; }}
+  [class*="st-key-slide_"] {{ break-after: page; page-break-after: always; break-inside: avoid; }}
+  [class*="st-key-card_"] {{ box-shadow: none !important; border: 1px solid #E3E9ED; }}
+  .kpi {{ box-shadow: none !important; border: 1px solid #E3E9ED; }}
+  * {{ -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }}
+}}
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
@@ -588,9 +633,9 @@ st.markdown(
     f"<div class='lido'>Base lida às {lido_em:%H:%M}</div></div>",
     unsafe_allow_html=True,
 )
-aba_funil, aba_agenda, aba_onb, aba_sup, aba_uso, aba_analista, aba_regional, aba_cards = st.tabs(
+aba_funil, aba_agenda, aba_onb, aba_sup, aba_uso, aba_analista, aba_regional, aba_cards, aba_apres = st.tabs(
     ["Funil (Quadros 2 a 4)", "Agenda presencial", "Onboarding (Quadro 4)", "Suporte (Quadro 5)",
-     "Uso da ferramenta", "Por analista", "Por regional", "Cards"])
+     "Uso da ferramenta", "Por analista", "Por regional", "Cards", "Apresentação de resultados"])
 
 # ---------- Funil ----------
 with aba_funil:
@@ -1186,3 +1231,373 @@ with aba_cards:
         lista(base_cards.sort_values("Data Criacao", ascending=False), colunas, "l_cards", altura=560)
         csv = base_cards.drop(columns=["Link"]).to_csv(index=False, sep=";", decimal=",", date_format="%d/%m/%Y")
         st.download_button("Baixar CSV", csv.encode("utf-8-sig"), f"cards_{origem.lower()}.csv", "text/csv")
+
+
+# ---------- Apresentação de resultados ----------
+def tipo_solicitacao(rt: pd.Series) -> pd.Series:
+    t = rt.str.lower()
+    return np.select([t.str.contains("nova implanta"), t.str.contains("regulariza"), t.str.contains("atualiza")],
+                     ["Nova implantação", "Regularização jurídica", "Atualização cadastral"], default="Outros")
+
+
+def dias(x: float, casas: int = 1) -> str:
+    return "—" if pd.isna(x) else f"{x:.{casas}f} dias".replace(".", ",")
+
+
+def var_txt(atual: float, anterior: float) -> str:
+    v = razao(atual - anterior, anterior)
+    if pd.isna(v):
+        return "—"
+    return ("▲ +" if v > 0 else "▼ " if v < 0 else "▬ ") + f"{v:.1%}".replace(".", ",")
+
+
+def caixa(classe: str, titulo: str, texto: str) -> None:
+    itens = "".join(f"<li>{html.escape(l.lstrip('•-* ').strip())}</li>" for l in texto.splitlines() if l.strip())
+    st.markdown(f"<div class='ap-box {classe}'><b class='t'>{html.escape(titulo)}</b><ul>{itens}</ul></div>",
+                unsafe_allow_html=True)
+
+
+def secao(rotulo: str, titulo: str) -> None:
+    st.markdown(f"<div class='ap-sec'>{html.escape(rotulo)}</div><div class='ap-tit'>{html.escape(titulo)}</div>",
+                unsafe_allow_html=True)
+
+
+def fonte(texto: str) -> None:
+    st.markdown(f"<div class='ap-fonte'>Fonte: {html.escape(texto)}</div>", unsafe_allow_html=True)
+
+
+# Etapas somadas no TTV (criação do card → fim da Integração) e no lead time da implantação
+# "Aguardando Termo Assinado" é o termo de entrega, depois da implantação: fica fora do TTV
+ETAPAS_TTV = [s for s in QUADROS["2. Novas implantações"]
+              if s not in FILAS_FORA_ALERTA | {"Aguardando Termo Assinado"}] + [
+    "Fila de Implantação", "Configuração de ambiente", "Validação de Ambiente", "Integração", "Dependência externa",
+    "Pendência DMS"]
+ETAPAS_LEAD = ["Fila de Implantação", "Dependência externa", "Integração"]
+ETAPAS_DEPOIS_ATIVACAO = ["Implantação Presencial", "Fila Onboarding", "Kickoff", "Treinamento", "Hypercare",
+                          "Certificação", "Handoff", "Aguardando Termo Assinado"]
+SUPORTE_RESOLVIDO = {"Resolvido", "Fechado Sem Resposta"}
+CANCELADOS = {"Implantação Cancelada", "Implantação Não Autorizada", "Fechado Sem Resposta"}
+
+with aba_apres:
+    meses_ap = pd.period_range(ini_ts, fim_ts, freq="M")
+    rot_ap = [rotulo_mes(m.to_timestamp()) for m in meses_ap]
+    periodo_txt = f"{rotulo_mes(ini_ts)} a {rotulo_mes(fim_ts)}" if len(meses_ap) > 1 else rotulo_mes(ini_ts)
+    filtros_txt = " · ".join(f"{n}: {', '.join(v)}" for n, v in
+                             (("Marca", f_marca), ("UF", f_uf), ("Regional", f_regional), ("Relator", f_relator)) if v)
+
+    # ---- base de cálculo (tudo respeita o período e os filtros da barra lateral)
+    sol = impl_per[~impl_per["Status"].isin(CANCELADOS)].copy()
+    sol["Tipo"] = tipo_solicitacao(sol["Request Type"])
+    sol["Mes"] = sol["Data Criacao"].dt.to_period("M")
+    ant_ini, ant_fim = ini_ts - pd.DateOffset(years=1), fim_ts - pd.DateOffset(years=1)
+    sol_ant = impl[impl["Data Criacao"].between(ant_ini, ant_fim) & ~impl["Status"].isin(CANCELADOS)].copy()
+    sol_ant["Tipo"] = tipo_solicitacao(sol_ant["Request Type"])
+    concluidos = sol["Status"].isin({"Implantação Finalizada", "BackOffice"})
+    backlog = impl[impl["Aberto"] & (impl["Quadro"] != "Outros")]
+
+    col_h = lambda s: f"Horas em '{s}'"  # noqa: E731
+    horas_de = lambda df, etapas: df[[col_h(s) for s in etapas if col_h(s) in df.columns]].fillna(0).sum(axis=1)  # noqa: E731
+    # Chegou à ativação técnica: passou pela Integração, por alguma etapa posterior ou já foi finalizado
+    chegou_int = ((horas_de(sol, ["Integração"] + ETAPAS_DEPOIS_ATIVACAO) > 0)
+                  | (sol["Status"] == "Implantação Finalizada"))
+    ttv = (horas_de(sol, ETAPAS_TTV) / 24)[chegou_int]
+    ttv = ttv[(ttv > 0) & (ttv < 1000)]  # descarta registros inconsistentes
+    lead = (horas_de(sol, ETAPAS_LEAD) / 24)[chegou_int]
+    lead = lead[(lead >= 0) & (lead < 1000)]
+
+    sup_res = sup_per[sup_per["Status"].isin(SUPORTE_RESOLVIDO)]  # transferidos para o suporte não contam
+    taxa_res = razao(len(sup_res), len(sup_per))
+    vol_mes = sol[sol["Tipo"] == "Nova implantação"].groupby("Mes").size().reindex(meses_ap, fill_value=0)
+    melhor_mes = rot_ap[int(np.argmax(vol_mes.values))] if vol_mes.sum() else "—"
+    novas, novas_ant = (sol["Tipo"] == "Nova implantação").sum(), (sol_ant["Tipo"] == "Nova implantação").sum()
+
+    # ---- controles (não aparecem na impressão)
+    with st.container(key="noprint_ap"):
+        st.caption("Relatório executivo com o período e os filtros da barra lateral. Para gerar o PDF, use o botão "
+                   "**Imprimir / salvar PDF** (não o Ctrl+P, que não ajusta os gráficos à folha), escolha **Salvar "
+                   "como PDF**, orientação **paisagem** e marque **Gráficos de plano de fundo**. Cada bloco sai numa "
+                   "página.")
+        import streamlit.components.v1 as components
+        # Antes de imprimir, a página assume a largura da folha (os gráficos se redesenham), depois volta ao normal
+        components.html("""
+<button id="imp" style="background:#078CA9;color:#fff;border:0;border-radius:8px;padding:9px 18px;
+        font:600 14px sans-serif;cursor:pointer">Imprimir / salvar PDF</button>
+<script>
+document.getElementById('imp').onclick = () => {
+  const w = window.parent, b = w.document.body;
+  b.classList.add('modo-impressao'); w.dispatchEvent(new Event('resize'));
+  setTimeout(() => { w.print();
+    setTimeout(() => { b.classList.remove('modo-impressao'); w.dispatchEvent(new Event('resize')); }, 600);
+  }, 2500);
+};
+</script>""", height=48)
+
+    destaques_auto = "\n".join([
+        f"{melhor_mes} foi o mês com mais novas solicitações de implantação ({num(vol_mes.max())}).",
+        f"Tempo mediano de 1ª resposta do suporte de implantação: {horas(sup_per['Tempo_1a_Resposta_h'].median())}.",
+        f"{pct(taxa_res)} dos chamados de suporte do período resolvidos.",
+    ])
+    atencao_auto = "\n".join([
+        f"Novas implantações {var_txt(novas, novas_ant)} frente ao mesmo período do ano anterior ({num(novas_ant)} → {num(novas)}).",
+        f"TTV médio de {dias(ttv.mean())} (mediana {dias(ttv.median())}), com casos chegando a {dias(ttv.max(), 0)}.",
+        f"Backlog de {num(len(backlog))} cards em andamento nos Quadros 2 a 4.",
+    ])
+    chave_txt = f"{ini_ts:%Y%m%d}{fim_ts:%Y%m%d}{filtros_txt}"
+    with st.container(key="noprint_textos"):
+        with st.expander("Editar textos da apresentação (destaques, atenção e plano de ação)"):
+            t_pos = st.text_area("Destaques positivos (um por linha)", destaques_auto, key=f"ap_pos_{chave_txt}")
+            t_neg = st.text_area("Pontos de atenção (um por linha)", atencao_auto, key=f"ap_neg_{chave_txt}")
+            t_plano = st.text_area("Plano de ação (um por linha)", "\n".join([
+                "Priorizar a redução do tempo nas filas com maior espera (ver Jornada do Cliente).",
+                "Reduzir o backlog: higienizar cards antigos sem atualização.",
+                "Ampliar a coleta da pesquisa de satisfação pós-implantação.",
+            ]), key=f"ap_plano_{chave_txt}")
+
+    # ---- 1. Capa
+    with st.container(key="slide_capa"):
+        st.markdown(
+            "<div class='ap-capa'><div class='k'>RELATÓRIO EXECUTIVO · CUSTOMER SUCCESS & IMPLANTAÇÃO</div>"
+            "<h1>Performance de Implantação,<br>Onboarding e Suporte</h1>"
+            f"<p>{html.escape(periodo_txt)}{' · ' + html.escape(filtros_txt) if filtros_txt else ''}</p>"
+            f"<p style='margin-top:18px;font-size:13px'>Gerado em {hoje:%d/%m/%Y}</p></div>", unsafe_allow_html=True)
+
+    # ---- 2. Resumo executivo
+    with st.container(key="slide_resumo"):
+        secao("RESUMO", "Resumo Executivo")
+        kpis([
+            dict(t="Solicitações de implantação", v=num(len(sol)), d=(f"{num(novas)} novas implantações", "")),
+            dict(t="Concluídas (Finalizada ou BackOffice)", v=num(concluidos.sum()), c=LIMA_ESCURO,
+                 d=(f"conversão de {pct(razao(concluidos.sum(), len(sol)))}", "")),
+            dict(t="TTV médio (criação → ativação técnica)", v=dias(ttv.mean()), c=AZUL_ESCURO),
+            dict(t="TTV mediano", v=dias(ttv.median()), c=AZUL_ESCURO),
+            dict(t="Tickets de suporte", v=num(len(sup_per)), c=CIANO),
+            dict(t="Taxa de resolução do suporte", v=pct(taxa_res), c=LIMA),
+        ])
+        e, d = st.columns(2, gap="medium")
+        with e:
+            caixa("pos", "DESTAQUES POSITIVOS", t_pos)
+        with d:
+            caixa("neg", "PONTOS DE ATENÇÃO", t_neg)
+        fonte(f"chamados de implantação criados em {periodo_txt}, sem cancelados; suporte de implantação no mesmo período.")
+
+    # ---- 3. Volume
+    with st.container(key="slide_volume"):
+        secao("VISÃO GERAL", "Volume de Implantações — Evolução e Comparativo Anual")
+        e, d = st.columns([3, 2], gap="medium")
+        with e, card("ap_vol", "Evolução mensal — solicitações por tipo", "Mês de criação do card"):
+            fig = go.Figure()
+            for tipo, cor in (("Nova implantação", AZUL_ESCURO), ("Regularização jurídica", "#E0A100"),
+                              ("Atualização cadastral", CIANO)):
+                v = sol[sol["Tipo"] == tipo].groupby("Mes").size().reindex(meses_ap, fill_value=0)
+                if v.sum():
+                    fig.add_bar(name=tipo, x=rot_ap, y=v.values, marker_color=cor, texttemplate="%{y}",
+                                textposition="outside", cliponaxis=False)
+            fig.update_layout(barmode="group")
+            grafico(estilo(fig, 320, legenda=True, y_titulo="Solicitações"), "ap_g_vol")
+        with d, card("ap_ano", "Comparativo anual", f"{periodo_txt} contra o mesmo período do ano anterior"):
+            comp = pd.DataFrame({str(ant_ini.year) if ant_ini.year == ant_fim.year else "Ano anterior":
+                                 sol_ant["Tipo"].value_counts(),
+                                 str(ini_ts.year) if ini_ts.year == fim_ts.year else "Período": sol["Tipo"].value_counts()}
+                                ).fillna(0).astype(int)
+            comp.loc["Total"] = comp.sum()
+            comp["Variação"] = [var_txt(b, a) for a, b in zip(comp.iloc[:, 0], comp.iloc[:, 1])]
+            fig = barras(comp.columns[:2].tolist(), comp.loc["Total"].iloc[:2].values, cor=[CIANO, AZUL_ESCURO],
+                         y_titulo="Solicitações", altura=200)
+            fig.update_xaxes(type="category")
+            grafico(fig, "ap_g_ano")
+            st.dataframe(comp.rename_axis("Tipo").reset_index(), hide_index=True, key="ap_t_ano")
+        fonte("Status Implantação (Jira HDI), tipo de solicitação do card; sem cancelados.")
+
+    # ---- 4. Marcas e regionais
+    with st.container(key="slide_marcas"):
+        secao("VISÃO GERAL", "Top 10 Marcas e Regionais — Novas Implantações")
+        nov = sol[sol["Tipo"] == "Nova implantação"]
+        ult, pen = meses_ap[-1], meses_ap[-2] if len(meses_ap) > 1 else None
+        e, d = st.columns(2, gap="medium")
+        with e, card("ap_marca", "Top 10 marcas", f"Acumulado no período, último mês e tendência ({rotulo_mes(ult.to_timestamp())} "
+                     f"vs mês anterior)"):
+            tm = nov.groupby("Marca").agg(Acumulado=("Chamado", "size"),
+                                          Ultimo=("Mes", lambda m: int((m == ult).sum())),
+                                          Anterior=("Mes", lambda m: int((m == pen).sum()) if pen is not None else 0))
+            tm = tm.sort_values("Acumulado", ascending=False).head(10)
+            tm["Tendência"] = [("▲ novo" if a == 0 and u > 0 else var_txt(u, a) if a else "▬ 0")
+                               for u, a in zip(tm["Ultimo"], tm["Anterior"])]
+            st.dataframe(tm.rename(columns={"Ultimo": rotulo_mes(ult.to_timestamp())}).drop(columns="Anterior")
+                         .reset_index(), hide_index=True, key="ap_t_marca", height=400)
+        with d, card("ap_reg", "Top 10 regionais", "Regional da rede de vendas de quem abriu o card"):
+            da_rede = nov["Regional"].str.upper().str.startswith(("REGIONAL", "EQUIPE"))
+            tr = nov.loc[da_rede, "Regional"].value_counts().head(10)
+            grafico(barras(tr.index, tr.values, cor="#E0A100", horizontal=True, fmt="%{x}", altura=380), "ap_g_reg")
+            st.caption(f"{num((~da_rede).sum())} novas implantações abertas por quem não está na rede de vendas "
+                       "(time interno, concessionária, formulário) ficam fora do ranking.")
+        fonte("Status Implantação (Jira HDI), apenas 'Nova implantação'.")
+
+    # ---- 5. Solicitadas x concluídas
+    with st.container(key="slide_conv"):
+        secao("VISÃO GERAL", "Implantações Solicitadas x Concluídas")
+        kpis([dict(t="Solicitadas no período", v=num(len(sol))),
+              dict(t="Concluídas (Finalizada ou BackOffice)", v=num(concluidos.sum()), c=LIMA_ESCURO),
+              dict(t="Taxa de conversão", v=pct(razao(concluidos.sum(), len(sol))), c=AZUL_ESCURO),
+              dict(t="Backlog hoje (Quadros 2 a 4)", v=num(len(backlog)), c="#E0A100")])
+        with card("ap_conv", "Evolução mensal — solicitadas x concluídas", "Pelo mês de criação do card: dos "
+                  "solicitados no mês, quantos já foram concluídos"):
+            s_m = sol.groupby("Mes").size().reindex(meses_ap, fill_value=0)
+            c_m = sol[concluidos].groupby("Mes").size().reindex(meses_ap, fill_value=0)
+            fig = go.Figure()
+            fig.add_scatter(name="Solicitadas", x=rot_ap, y=s_m.values, mode="lines+markers+text", text=s_m.values,
+                            textposition="top center", line=dict(color=CIANO, width=3))
+            fig.add_scatter(name="Concluídas", x=rot_ap, y=c_m.values, mode="lines+markers+text", text=c_m.values,
+                            textposition="bottom center", line=dict(color=AZUL_ESCURO, width=3))
+            grafico(estilo(fig, 330, legenda=True, y_titulo="Cards"), "ap_g_conv")
+        fonte("Status Implantação (Jira HDI); meses recentes ainda em andamento.")
+
+    # ---- 6. Jornada do cliente
+    with st.container(key="slide_jornada"):
+        secao("JORNADA DO CLIENTE", "Tempo em cada fila — Quadros 2, 3 e 4")
+        st.caption("Mediana de dias em cada fila, entre os cards criados no período que passaram por ela (sem "
+                   "cancelados e sem BackOffice). Em amarelo, as 2 maiores esperas de cada quadro.")
+        col_e, col_d = st.columns(2, gap="medium")
+        cols_q = [col_e, col_d, col_d]
+        for (quadro, filas), col_q in zip(QUADROS.items(), cols_q):
+            linhas = []
+            for f in filas:
+                if f in FILAS_FORA_ALERTA or col_h(f) not in sol.columns:
+                    continue
+                h = sol[col_h(f)]
+                h = h[h > 0] / 24
+                if len(h):
+                    linhas.append((f, h.median(), h.mean(), len(h)))
+            tq = pd.DataFrame(linhas, columns=["Fila", "Mediana", "Média", "n"])
+            with col_q, card(f"ap_q_{quadro[:1]}", quadro):
+                if tq.empty:
+                    st.info("Sem dados no período.")
+                    continue
+                top2 = set(tq.nlargest(2, "Mediana")["Fila"])
+                fig = go.Figure(go.Bar(
+                    x=tq["Mediana"], y=tq["Fila"], orientation="h",
+                    marker_color=["#E0A100" if f in top2 else AZUL for f in tq["Fila"]],
+                    text=[f"{m:.1f}d (méd {a:.0f}d, n={n})".replace(".", ",") for m, a, n in
+                          zip(tq["Mediana"], tq["Média"], tq["n"])],
+                    textposition="outside", cliponaxis=False, hovertemplate="%{y}: %{x:.1f} dias<extra></extra>"))
+                estilo(fig, max(150, 23 * len(tq) + 24))
+                fig.update_yaxes(autorange="reversed", automargin=True, showgrid=False)
+                fig.update_xaxes(range=[0, tq["Mediana"].max() * 2.2], showticklabels=False)
+                fig.update_layout(margin=dict(l=max(len(f) for f in tq["Fila"]) * 7, r=10))
+                grafico(fig, f"ap_g_q_{quadro[:1]}")
+                st.markdown(f"<div class='ap-fonte'>Soma das medianas: {dias(tq['Mediana'].sum())} (ilustrativa)</div>",
+                            unsafe_allow_html=True)
+        fonte("Status Implantação — colunas 'Horas em …', cards criados no período.")
+
+    # ---- 7. Tempo de ciclo
+    with st.container(key="slide_ciclo"):
+        secao("TEMPO DE CICLO", "TTV e Lead Time da Implantação")
+        kpis([dict(t="TTV médio", v=dias(ttv.mean()), c=AZUL_ESCURO),
+              dict(t="TTV mediano", v=dias(ttv.median()), c=AZUL_ESCURO),
+              dict(t="Melhor resultado", v=dias(ttv.min(), 2), c=LIMA_ESCURO),
+              dict(t="Pior resultado", v=dias(ttv.max(), 0), c=ALERTA),
+              dict(t="Lead time da implantação (mediana)", v=dias(lead.median()), c=CIANO,
+                   d=(f"média {dias(lead.mean())}", ""))])
+        st.caption(f"TTV = criação do card até o fim da Integração (ativação técnica), somando o tempo de cada fila. "
+                   f"Só entram os {num(len(ttv))} cards do período que já passaram da Integração "
+                   f"({pct(razao(chegou_int.sum(), len(sol)))} do total). Lead time = Fila de Implantação + "
+                   "Dependência externa + Integração.")
+        with card("ap_ttv", "Evolução mensal — TTV médio x cards recebidos", "Por mês de criação do card"):
+            ttv_m = ttv.groupby(sol.loc[ttv.index, "Mes"]).mean().reindex(meses_ap)
+            rec_m = sol.groupby("Mes").size().reindex(meses_ap, fill_value=0)
+            fig = go.Figure()
+            fig.add_bar(name="Cards recebidos", x=rot_ap, y=rec_m.values, marker_color="#D6EEF3")
+            fig.add_scatter(name="TTV médio (dias)", x=rot_ap, y=ttv_m.values, yaxis="y2", mode="lines+markers+text",
+                            text=[f"{v:.0f}" if pd.notna(v) else "" for v in ttv_m.values], textposition="top center",
+                            line=dict(color=AZUL_ESCURO, width=3))
+            fig.update_layout(yaxis2=dict(overlaying="y", side="right"))
+            estilo(fig, 320, legenda=True, y_titulo="Cards")
+            fig.update_layout(yaxis2=dict(showgrid=False, rangemode="tozero", title=dict(text="Dias")))
+            grafico(fig, "ap_g_ttv")
+        ate30 = (ttv <= 30).mean() if len(ttv) else np.nan
+        fonte(f"Status Implantação — soma das 'Horas em …' por card. {pct(ate30)} dos cards chegaram à Integração em até 30 dias.")
+
+    # ---- 8. Onboarding
+    with st.container(key="slide_onb"):
+        secao("ONBOARDING", "Indicadores de Onboarding")
+        impl_ok = impl[impl["DATA_IMPLANTACAO"].between(ini_ts, fim_ts) & impl["DATA_PRIMEIRO_ATENDIMENTO"].notna()]
+        d1 = (impl_ok["DATA_PRIMEIRO_ATENDIMENTO"] - impl_ok["DATA_IMPLANTACAO"]).dt.days.clip(lower=0)
+        resp_ret = impl_per[impl_per["Houve retrabalho"].isin(["Sim", "Não"])]
+        notas = impl_per.loc[impl_per["Pesquisa recebida"] == "Sim", "Nota geral"].dropna()
+        ader_base = impl[impl["Status"].isin(QUADROS["4. Onboarding"] + ["Implantação Finalizada"])
+                         & (impl.get("QTD_PASSAGENS_CHASSI", 0) > 0)]
+        ader_total = razao(ader_base["QTD_CHECKLIST_RECEPCAO"].sum(), ader_base["QTD_PASSAGENS_CHASSI"].sum())
+
+        def indicador(ok: bool, titulo: str, sub: str, valor: str, nota: str) -> str:
+            return (f"<div class='ap-ind {'ok' if ok else ''}'><div class='h'>{'✓' if ok else '!'} {html.escape(titulo)}</div>"
+                    f"<div class='s'>{html.escape(sub)}</div><div class='v'>{html.escape(valor)}</div>"
+                    f"<div class='n'>{html.escape(nota)}</div></div>")
+        cards_onb = [
+            indicador(len(d1) > 0, "Primeiro uso do app", "Data da implantação → primeiro atendimento registrado",
+                      f"{pct((d1 <= 7).mean())} usam em até 7 dias" if len(d1) else "Sem dados no período",
+                      f"n={num(len(d1))} implantações · mediana de {dias(d1.median(), 0)} · "
+                      f"{pct((d1 <= 30).mean())} em até 30 dias" if len(d1) else ""),
+            indicador(len(resp_ret) > 0, "Retrabalho pós-implantação", "Cards com retrabalho ÷ cards avaliados",
+                      pct((resp_ret['Houve retrabalho'] == 'Sim').mean()) if len(resp_ret) else "Campo ainda não preenchido no Jira",
+                      f"n={num(len(resp_ret))} cards com o campo preenchido" if len(resp_ret) else ""),
+            indicador(len(notas) > 0, "Satisfação da implantação", "Nota geral da pesquisa pós-implantação (Jira)",
+                      f"{notas.mean():.1f}".replace(".", ",") if len(notas) else "Pesquisa ainda não preenchida no Jira",
+                      f"n={num(len(notas))} respostas" if len(notas) else ""),
+            indicador(len(ader_base) > 0, "Adoção pós go-live", "Checklists de recepção ÷ passagens no DMS (mês corrente)",
+                      pct(ader_total) if len(ader_base) else "Sem dados de passagens",
+                      f"{num(len(ader_base))} revendas em onboarding ou finalizadas com passagens no mês"
+                      if len(ader_base) else ""),
+        ]
+        e, d = st.columns(2, gap="medium")
+        e.markdown(cards_onb[0] + "<div style='height:14px'></div>" + cards_onb[2], unsafe_allow_html=True)
+        d.markdown(cards_onb[1] + "<div style='height:14px'></div>" + cards_onb[3], unsafe_allow_html=True)
+        fonte("Status Implantação (Jira HDI) e banco Mobato (datas de implantação e atendimento, checklists e passagens).")
+
+    # ---- 9. Suporte
+    with st.container(key="slide_suporte"):
+        secao("SUPORTE", "Indicadores de Suporte de Implantação")
+        kpis([dict(t="Chamados abertos", v=num(len(sup_per))),
+              dict(t="Resolvidos", v=num(len(sup_res)), c=LIMA_ESCURO),
+              dict(t="1ª resposta (mediana)", v=horas(sup_per["Tempo_1a_Resposta_h"].median()), c=CIANO,
+                   d=(f"média {horas(sup_per['Tempo_1a_Resposta_h'].mean())}", "")),
+              dict(t="Resolução (mediana)", v=horas(sup_res["Tempo_Resolucao_h"].median()), c=AZUL_ESCURO,
+                   d=(f"média {horas(sup_res['Tempo_Resolucao_h'].mean())}", "")),
+              dict(t="Taxa de resolução", v=pct(taxa_res), c=LIMA)])
+        e, d = st.columns([3, 2], gap="medium")
+        with e, card("ap_sup", "Recebidos x resolvidos por mês"):
+            r_m = sup_per["Data Criacao"].dt.to_period("M").value_counts().reindex(meses_ap, fill_value=0)
+            z_m = sup_res["Data Resolucao"].dt.to_period("M").value_counts().reindex(meses_ap, fill_value=0)
+            fig = go.Figure()
+            fig.add_scatter(name="Recebidos", x=rot_ap, y=r_m.values, mode="lines+markers+text", text=r_m.values,
+                            textposition="top center", line=dict(color=AZUL_ESCURO, width=3))
+            fig.add_scatter(name="Resolvidos", x=rot_ap, y=z_m.values, mode="lines+markers+text", text=z_m.values,
+                            textposition="bottom center", line=dict(color="#E0A100", width=3))
+            grafico(estilo(fig, 250, legenda=True, y_titulo="Chamados"), "ap_g_sup")
+        with d, card("ap_mot", "Principais motivos (top 6)"):
+            mot = sup_per["Motivo"].value_counts().head(6)
+            rotm = [m if len(m) <= 34 else m[:32] + "…" for m in mot.index]
+            fig = barras(rotm, mot.values, cor=AZUL, horizontal=True, fmt="%{x}", altura=250)
+            fig.update_xaxes(showticklabels=False)
+            grafico(fig, "ap_g_mot")
+        with card("ap_status", "Status dos chamados no período"):
+            stt = sup_per["Status"].value_counts()
+            fig = go.Figure()
+            for i_s, (nome_s, v) in enumerate(stt.items()):
+                fig.add_bar(name=f"{nome_s} — {num(v)} ({pct(v / stt.sum())})", y=["Chamados"], x=[v], orientation="h",
+                            marker_color=[LIMA_ESCURO, "#9DB4BF", "#E0A100", AZUL, CIANO, ALERTA][i_s % 6])
+            fig.update_layout(barmode="stack", barnorm="percent")
+            fig = estilo(fig, 110, legenda=True)
+            fig.update_xaxes(showticklabels=False)
+            fig.update_yaxes(showticklabels=False)
+            grafico(fig, "ap_g_status")
+        fonte("Suporte de implantação (aba SUPORTE), chamados criados no período. SLA registrado a partir de mai/2026.")
+
+    # ---- 10. Análise executiva
+    with st.container(key="slide_analise"):
+        secao("ANÁLISE EXECUTIVA", "Evoluções, Riscos e Plano de Ação")
+        a1, a2, a3 = st.columns(3, gap="medium")
+        with a1:
+            caixa("pos", "EVOLUÇÕES", t_pos)
+        with a2:
+            caixa("neg", "RISCOS", t_neg)
+        with a3:
+            caixa("plano", "PLANO DE AÇÃO RECOMENDADO", t_plano)
