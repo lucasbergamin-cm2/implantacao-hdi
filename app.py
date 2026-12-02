@@ -64,20 +64,6 @@ ORDEM_ETAPAS_SLA = ["Aguardando termo assinado", "Fila Implantação", "Configur
                     "Fila Onboarding", "Kickoff", "Treinamento", "Hypercare", "Certificação", "Handoff"]
 # Filas que não entram nos alertas de parado nem no tempo médio por fila
 FILAS_FORA_ALERTA = {"BackOffice"}
-# Quem é responsável por cada fila (linha do tempo por responsável). BackOffice fica de fora.
-RESPONSAVEL_STATUS = {
-    "Representante / cliente": ["Aguardando Dados do Cliente", "Atualizar Dados", "Pendente", "Pendência Solicitante",
-                                "Pendência Cliente"],
-    "Jurídico": ["Implantação Sem Contrato", "Cadastro de Parceiro", "Analisar/Qualificar Dados", "Liberado Jurídico",
-                 "Documento Recusado", "Em Assinatura [E]", "Aguardando Termo Assinado"],
-    "Implantação": ["Análise de Implantação", "Fila de Implantação", "Configuração de ambiente", "Validação de Ambiente",
-                    "Integração", "Validação Checklist de Implantação", "Implantação Presencial", "Fila Onboarding",
-                    "Kickoff", "Treinamento", "Hypercare", "Certificação", "Handoff"],
-    "Externo (DMS / terceiros)": ["Dependência externa", "Pendência DMS"],
-}
-RESPONSAVEL_DO_STATUS = {s: r for r, lista in RESPONSAVEL_STATUS.items() for s in lista}
-CORES_RESP = {"Representante / cliente": LIMA_ESCURO, "Jurídico": "#E0A100", "Implantação": AZUL,
-              "Externo (DMS / terceiros)": "#9DB4BF"}
 ENCERRADOS = {"Implantação Finalizada", "Implantação Cancelada", "Implantação Não Autorizada", "Fechado Sem Resposta",
               "Resolvido", "Transferido para o Suporte"}
 
@@ -700,58 +686,6 @@ with aba_funil:
               dict(t="30 dias ou mais", v=num((par["Faixa"] == "30 dias ou mais").sum()), c=ALERTA)])
         lista(par.sort_values("Dias no status atual", ascending=False),
               ["Link", "Resumo", "Status", "Dias no status atual", "Faixa", "Status desde", "Relator", "UF"], "l_alerta")
-
-    with card("q_resp", "5. Linha do tempo por responsável",
-              "Dias em cada fila, na ordem do fluxo, coloridos por quem responde pela etapa. Tempo acumulado: "
-              "se o card voltou a uma fila, os dias somam. Clique numa barra para ver o detalhe do card"):
-        escopo = st.segmented_control("Cards", ["Em andamento", "Finalizados no período"], default="Em andamento",
-                                      key="resp_escopo") or "Em andamento"
-        base_r = (abertos if escopo == "Em andamento" else
-                  impl[(impl["Status"] == "Implantação Finalizada") & impl["Data Resolucao"].between(ini_ts, fim_ts)])
-        fluxo = [s for s in ORDEM_STATUS if s in RESPONSAVEL_DO_STATUS and f"Horas em '{s}'" in impl.columns]
-        dias_st = pd.DataFrame({s: base_r[f"Horas em '{s}'"].fillna(0) / 24 for s in fluxo}, index=base_r.index)
-        dias_resp = pd.DataFrame({r: dias_st[[s for s in fluxo if RESPONSAVEL_DO_STATUS[s] == r]].sum(axis=1)
-                                  for r in RESPONSAVEL_STATUS}, index=base_r.index)
-        total = dias_resp.sum(axis=1)
-        if base_r.empty or total.sum() == 0:
-            st.info("Nenhum card com tempo registrado nesse recorte.")
-        else:
-            kpis([dict(t=f"{r}: média de dias", v=f"{dias_resp[r].mean():.0f}".replace(".", ","), c=CORES_RESP[r],
-                       d=(f"{razao(dias_resp[r].sum(), total.sum()):.0%} do tempo total".replace(".", ","), ""))
-                  for r in RESPONSAVEL_STATUS])
-            n_cards = st.slider("Cards no gráfico (os de maior tempo total)", 10, 80, 25, key="resp_n")
-            top = total.sort_values(ascending=False).head(n_cards).index
-            rot = (base_r.loc[top, "Chamado"] + " · " + base_r.loc[top, "Revenda"].astype(str).str.slice(0, 30)).tolist()
-            fig = go.Figure()
-            mostrados = set()
-            for s in fluxo:
-                r = RESPONSAVEL_DO_STATUS[s]
-                v = dias_st.loc[top, s]
-                if v.sum() == 0:
-                    continue
-                fig.add_bar(y=rot, x=v, orientation="h", name=r, legendgroup=r, showlegend=r not in mostrados,
-                            marker=dict(color=CORES_RESP[r], line=dict(color="#fff", width=0.6)),
-                            customdata=[s] * len(v),
-                            hovertemplate="%{y}<br>%{customdata} (" + r + "): %{x:.1f} dias<extra></extra>")
-                mostrados.add(r)
-            fig.update_layout(barmode="stack")
-            estilo(fig, max(320, 26 * len(top) + 90), legenda=True)
-            fig.update_yaxes(autorange="reversed", automargin=True, showgrid=False)
-            fig.update_layout(margin=dict(l=min(320, 7 * max(len(r_) for r_ in rot))),
-                              legend=dict(orientation="h", y=1.0, yanchor="bottom", x=0, xanchor="left"))
-            fig.update_xaxes(showgrid=True, gridcolor="#EDF1F3", title=dict(text="Dias", font=dict(size=12)))
-            clicados = selecao(fig, "g_resp", eixo="y")
-            tabela_r = base_r[["Link", "Revenda", "Status"]].join(dias_resp.round(0)).assign(**{"Total": total.round(0)})
-            if clicados:
-                idx = top[rot.index(clicados[0])]
-                st.caption(f"Detalhe de **{clicados[0]}**: dias em cada fila")
-                det = (dias_st.loc[idx][dias_st.loc[idx] > 0].round(1).rename("Dias").rename_axis("Fila").reset_index()
-                       .assign(**{"Responsável": lambda d: d["Fila"].map(RESPONSAVEL_DO_STATUS)}))
-                st.dataframe(det, hide_index=True, key="t_resp_det",
-                             column_config={"Dias": st.column_config.NumberColumn(format="%.1f")})
-            lista(tabela_r.sort_values("Total", ascending=False),
-                  ["Link", "Revenda", "Status"] + list(RESPONSAVEL_STATUS) + ["Total"], "l_resp", altura=380,
-                  extra={c: st.column_config.NumberColumn(c, format="%d") for c in list(RESPONSAVEL_STATUS) + ["Total"]})
 
 
 # ---------- Agenda presencial ----------
