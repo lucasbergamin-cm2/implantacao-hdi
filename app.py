@@ -178,6 +178,13 @@ details.cal-mais[open] > summary {{ color: {TINTA_SUAVE}; }}
 .ap-ind .v {{ font-size: 20px; font-weight: 700; color: {AZUL_ESCURO}; }}
 .ap-ind .n {{ font-size: 12px; color: {TINTA_SUAVE}; margin-top: 4px; }}
 .ap-fonte {{ font-size: 11px; color: {TINTA_SUAVE}; margin-top: 4px; }}
+.ap-bars {{ display: grid; grid-template-columns: minmax(140px, 36%) 1fr minmax(150px, auto); gap: 7px 12px;
+           align-items: center; font-size: 13px; margin: 4px 0 6px; }}
+.ap-bars .l {{ text-align: right; color: {TINTA}; line-height: 1.2; }}
+.ap-bars .t {{ height: 14px; background: #EEF3F5; border-radius: 7px; overflow: hidden; }}
+.ap-bars .t span {{ display: block; height: 100%; border-radius: 7px; background: var(--c); min-width: 3px; }}
+.ap-bars .v {{ white-space: nowrap; font-weight: 700; color: {TINTA}; }}
+.ap-bars .v small {{ font-weight: 400; color: {TINTA_SUAVE}; margin-left: 6px; font-size: 12px; }}
 
 /* Botão "Imprimir": a página assume a largura da folha antes de imprimir, para os gráficos caberem */
 body.modo-impressao [data-testid="stSidebar"] {{ display: none !important; }}
@@ -1257,6 +1264,17 @@ def caixa(classe: str, titulo: str, texto: str) -> None:
                 unsafe_allow_html=True)
 
 
+def barras_html(linhas: list[tuple]) -> None:
+    """Lista de barras horizontais em HTML (nítida na tela e na impressão).
+    linhas: (rótulo, valor da barra, texto em destaque, texto secundário, cor)."""
+    maximo = max((v for _, v, *_ in linhas), default=0) or 1
+    corpo = "".join(
+        f"<div class='l'>{html.escape(r)}</div><div class='t'><span style='width:{100 * v / maximo:.1f}%;--c:{c}'>"
+        f"</span></div><div class='v'>{html.escape(d)}<small>{html.escape(sub)}</small></div>"
+        for r, v, d, sub, c in linhas)
+    st.markdown(f"<div class='ap-bars'>{corpo}</div>", unsafe_allow_html=True)
+
+
 def secao(rotulo: str, titulo: str) -> None:
     st.markdown(f"<div class='ap-sec'>{html.escape(rotulo)}</div><div class='ap-tit'>{html.escape(titulo)}</div>",
                 unsafe_allow_html=True)
@@ -1473,17 +1491,9 @@ document.getElementById('imp').onclick = () => {
                     st.info("Sem dados no período.")
                     continue
                 top2 = set(tq.nlargest(2, "Mediana")["Fila"])
-                fig = go.Figure(go.Bar(
-                    x=tq["Mediana"], y=tq["Fila"], orientation="h",
-                    marker_color=["#E0A100" if f in top2 else AZUL for f in tq["Fila"]],
-                    text=[f"{m:.1f}d (méd {a:.0f}d, n={n})".replace(".", ",") for m, a, n in
-                          zip(tq["Mediana"], tq["Média"], tq["n"])],
-                    textposition="outside", cliponaxis=False, hovertemplate="%{y}: %{x:.1f} dias<extra></extra>"))
-                estilo(fig, max(150, 23 * len(tq) + 24))
-                fig.update_yaxes(autorange="reversed", automargin=True, showgrid=False)
-                fig.update_xaxes(range=[0, tq["Mediana"].max() * 2.2], showticklabels=False)
-                fig.update_layout(margin=dict(l=max(len(f) for f in tq["Fila"]) * 7, r=10))
-                grafico(fig, f"ap_g_q_{quadro[:1]}")
+                barras_html([(f, m, dias(m), f"média {a:.0f} d · {n} cards".replace(".", ","),
+                              "#E0A100" if f in top2 else AZUL)
+                             for f, m, a, n in zip(tq["Fila"], tq["Mediana"], tq["Média"], tq["n"])])
                 st.markdown(f"<div class='ap-fonte'>Soma das medianas: {dias(tq['Mediana'].sum())} (ilustrativa)</div>",
                             unsafe_allow_html=True)
         fonte("Status Implantação — colunas 'Horas em …', cards criados no período.")
@@ -1574,21 +1584,12 @@ document.getElementById('imp').onclick = () => {
             grafico(estilo(fig, 250, legenda=True, y_titulo="Chamados"), "ap_g_sup")
         with d, card("ap_mot", "Principais motivos (top 6)"):
             mot = sup_per["Motivo"].value_counts().head(6)
-            rotm = [m if len(m) <= 34 else m[:32] + "…" for m in mot.index]
-            fig = barras(rotm, mot.values, cor=AZUL, horizontal=True, fmt="%{x}", altura=250)
-            fig.update_xaxes(showticklabels=False)
-            grafico(fig, "ap_g_mot")
+            barras_html([(m if len(m) <= 40 else m[:38] + "…", v, num(v), pct(v / len(sup_per)), AZUL)
+                         for m, v in mot.items()])
         with card("ap_status", "Status dos chamados no período"):
             stt = sup_per["Status"].value_counts()
-            fig = go.Figure()
-            for i_s, (nome_s, v) in enumerate(stt.items()):
-                fig.add_bar(name=f"{nome_s} — {num(v)} ({pct(v / stt.sum())})", y=["Chamados"], x=[v], orientation="h",
-                            marker_color=[LIMA_ESCURO, "#9DB4BF", "#E0A100", AZUL, CIANO, ALERTA][i_s % 6])
-            fig.update_layout(barmode="stack", barnorm="percent")
-            fig = estilo(fig, 110, legenda=True)
-            fig.update_xaxes(showticklabels=False)
-            fig.update_yaxes(showticklabels=False)
-            grafico(fig, "ap_g_status")
+            cor_st = {"Resolvido": LIMA_ESCURO, "Fechado Sem Resposta": "#9DB4BF", "Transferido para o Suporte": "#E0A100"}
+            barras_html([(nome_s, v, num(v), pct(v / stt.sum()), cor_st.get(nome_s, AZUL)) for nome_s, v in stt.items()])
         fonte("Suporte de implantação (aba SUPORTE), chamados criados no período. SLA registrado a partir de mai/2026.")
 
     # ---- 10. Análise executiva
