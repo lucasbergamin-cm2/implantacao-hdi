@@ -203,6 +203,14 @@ body.modo-impressao [data-testid="stMainBlockContainer"] {{ width: 1040px !impor
   .kpi {{ box-shadow: none !important; border: 1px solid #E3E9ED; }}
   * {{ -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }}
 }}
+/* Seta do expander: o Streamlit desenha com a fonte de ícones; se ela não carrega, aparece o texto
+   "keyboard_arrow_right" por cima do título. Troca por uma seta desenhada em CSS. */
+[data-testid="stExpander"] summary [data-testid="stIconMaterial"] {{ font-size: 0 !important; width: 1.1rem;
+    display: inline-flex; justify-content: center; overflow: hidden; }}
+[data-testid="stExpander"] summary [data-testid="stIconMaterial"]::before {{ content: ""; width: 7px; height: 7px;
+    border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg);
+    transition: transform .15s; }}
+[data-testid="stExpander"] details[open] > summary [data-testid="stIconMaterial"]::before {{ transform: rotate(45deg); }}
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
@@ -1284,15 +1292,46 @@ def fonte(texto: str) -> None:
     st.markdown(f"<div class='ap-fonte'>Fonte: {html.escape(texto)}</div>", unsafe_allow_html=True)
 
 
-# Etapas somadas no TTV (criação do card → fim da Integração) e no lead time da implantação
-# "Aguardando Termo Assinado" é o termo de entrega, depois da implantação: fica fora do TTV
+# Etapas somadas no TTV (criação do card → fim da Integração) e no lead time da implantação.
+# "Aguardando Termo Assinado" é o termo de entrega e "Validação de Ambiente" é a antiga fila de onboarding:
+# as duas acontecem DEPOIS da ativação técnica e ficam fora do TTV (como na apresentação executiva).
 ETAPAS_TTV = [s for s in QUADROS["2. Novas implantações"]
               if s not in FILAS_FORA_ALERTA | {"Aguardando Termo Assinado"}] + [
-    "Fila de Implantação", "Configuração de ambiente", "Validação de Ambiente", "Integração", "Dependência externa",
-    "Pendência DMS"]
+    "Fila de Implantação", "Configuração de ambiente", "Integração", "Dependência externa", "Pendência DMS"]
 ETAPAS_LEAD = ["Fila de Implantação", "Dependência externa", "Integração"]
-ETAPAS_DEPOIS_ATIVACAO = ["Implantação Presencial", "Fila Onboarding", "Kickoff", "Treinamento", "Hypercare",
-                          "Certificação", "Handoff", "Aguardando Termo Assinado"]
+ETAPAS_DEPOIS_ATIVACAO = ["Validação de Ambiente", "Validação Checklist de Implantação", "Implantação Presencial",
+                          "Fila Onboarding", "Kickoff", "Treinamento", "Hypercare", "Certificação", "Handoff",
+                          "Aguardando Termo Assinado"]
+
+
+def kaplan_meier(duracao: pd.Series, evento: pd.Series) -> pd.Series:
+    """Curva de Kaplan-Meier: S(t) = chance de ainda NÃO ter ativado depois de t dias.
+
+    Os cards em andamento entram com o tempo que já acumularam (censurados), em vez de ficarem de fora:
+    sem isso o TTV sai otimista, porque só conta quem já terminou.
+    """
+    d = pd.DataFrame({"t": duracao.astype(float), "e": evento.astype(bool)}).dropna()
+    if not d["e"].any():
+        return pd.Series(dtype=float)
+    tempos = np.sort(d.loc[d["e"], "t"].unique())
+    t, e = d["t"].to_numpy(), d["e"].to_numpy()
+    em_risco = np.array([(t >= x).sum() for x in tempos])
+    eventos = np.array([((t == x) & e).sum() for x in tempos])
+    return pd.Series(np.cumprod(1 - eventos / em_risco), index=tempos)
+
+
+def mediana_km(curva: pd.Series) -> float:
+    """Tempo em que metade dos cards já ativou; NaN se ainda não chegou a 50%."""
+    abaixo = curva[curva <= 0.5]
+    return float(abaixo.index[0]) if len(abaixo) else np.nan
+
+
+def ativados_ate(curva: pd.Series, dias_lim: float) -> float:
+    """% dos cards ativados em até N dias, pela curva."""
+    if curva.empty:
+        return np.nan
+    antes = curva[curva.index <= dias_lim]
+    return 1 - (antes.iloc[-1] if len(antes) else 1.0)
 SUPORTE_RESOLVIDO = {"Resolvido", "Fechado Sem Resposta"}
 CANCELADOS = {"Implantação Cancelada", "Implantação Não Autorizada", "Fechado Sem Resposta"}
 
@@ -1318,8 +1357,15 @@ with aba_apres:
     # Chegou à ativação técnica: passou pela Integração, por alguma etapa posterior ou já foi finalizado
     chegou_int = ((horas_de(sol, ["Integração"] + ETAPAS_DEPOIS_ATIVACAO) > 0)
                   | (sol["Status"] == "Implantação Finalizada"))
-    ttv = (horas_de(sol, ETAPAS_TTV) / 24)[chegou_int]
+    dur_ttv = horas_de(sol, ETAPAS_TTV) / 24
+    ttv = dur_ttv[chegou_int]
     ttv = ttv[(ttv > 0) & (ttv < 1000)]  # descarta registros inconsistentes
+    # Kaplan-Meier: já ativados + em andamento (com o tempo acumulado até hoje). Fechados sem ativar ficam de fora.
+    em_andamento = sol["Aberto"] & ~chegou_int
+    base_km = (chegou_int | em_andamento) & (dur_ttv > 0) & (dur_ttv < 1000)
+    curva_ttv = kaplan_meier(dur_ttv[base_km], chegou_int[base_km])
+    ttv_km = mediana_km(curva_ttv)
+    n_andamento = int((base_km & em_andamento).sum())
     lead = (horas_de(sol, ETAPAS_LEAD) / 24)[chegou_int]
     lead = lead[(lead >= 0) & (lead < 1000)]
 
@@ -1357,7 +1403,9 @@ document.getElementById('imp').onclick = () => {
     ])
     atencao_auto = "\n".join([
         f"Novas implantações {var_txt(novas, novas_ant)} frente ao mesmo período do ano anterior ({num(novas_ant)} → {num(novas)}).",
-        f"TTV médio de {dias(ttv.mean())} (mediana {dias(ttv.median())}), com casos chegando a {dias(ttv.max(), 0)}.",
+        f"TTV mediano de {dias(ttv_km)} contando os {num(n_andamento)} cards ainda em andamento "
+        f"({dias(ttv.median())} olhando só os já ativados); {pct(1 - ativados_ate(curva_ttv, 90))} ainda não "
+        "tinham ativado após 90 dias.",
         f"Backlog de {num(len(backlog))} cards em andamento nos Quadros 2 a 4.",
     ])
     chave_txt = f"{ini_ts:%Y%m%d}{fim_ts:%Y%m%d}{filtros_txt}"
@@ -1386,8 +1434,9 @@ document.getElementById('imp').onclick = () => {
             dict(t="Solicitações de implantação", v=num(len(sol)), d=(f"{num(novas)} novas implantações", "")),
             dict(t="Concluídas (Finalizada ou BackOffice)", v=num(concluidos.sum()), c=LIMA_ESCURO,
                  d=(f"conversão de {pct(razao(concluidos.sum(), len(sol)))}", "")),
-            dict(t="TTV médio (criação → ativação técnica)", v=dias(ttv.mean()), c=AZUL_ESCURO),
-            dict(t="TTV mediano", v=dias(ttv.median()), c=AZUL_ESCURO),
+            dict(t="TTV mediano (criação → ativação técnica)", v=dias(ttv_km), c=AZUL_ESCURO,
+                 d=(f"inclui {num(n_andamento)} em andamento", "")),
+            dict(t="Ativados em até 30 dias", v=pct(ativados_ate(curva_ttv, 30)), c=AZUL_ESCURO),
             dict(t="Tickets de suporte", v=num(len(sup_per)), c=CIANO),
             dict(t="Taxa de resolução do suporte", v=pct(taxa_res), c=LIMA),
         ])
@@ -1501,30 +1550,62 @@ document.getElementById('imp').onclick = () => {
     # ---- 7. Tempo de ciclo
     with st.container(key="slide_ciclo"):
         secao("TEMPO DE CICLO", "TTV e Lead Time da Implantação")
-        kpis([dict(t="TTV médio", v=dias(ttv.mean()), c=AZUL_ESCURO),
-              dict(t="TTV mediano", v=dias(ttv.median()), c=AZUL_ESCURO),
-              dict(t="Melhor resultado", v=dias(ttv.min(), 2), c=LIMA_ESCURO),
-              dict(t="Pior resultado", v=dias(ttv.max(), 0), c=ALERTA),
+        kpis([dict(t="TTV mediano (todos os cards)", v=dias(ttv_km), c=AZUL_ESCURO,
+                   d=(f"{num(int(base_km.sum()))} cards, {num(n_andamento)} em andamento", "")),
+              dict(t="TTV mediano (só os já ativados)", v=dias(ttv.median()), c=AZUL_ESCURO,
+                   d=(f"média {dias(ttv.mean())} · n={num(len(ttv))}", "")),
+              dict(t="Ativados em até 30 dias", v=pct(ativados_ate(curva_ttv, 30)), c=LIMA_ESCURO),
+              dict(t="Sem ativação após 90 dias", v=pct(1 - ativados_ate(curva_ttv, 90)), c=ALERTA),
               dict(t="Lead time da implantação (mediana)", v=dias(lead.median()), c=CIANO,
                    d=(f"média {dias(lead.mean())}", ""))])
-        st.caption(f"TTV = criação do card até o fim da Integração (ativação técnica), somando o tempo de cada fila. "
-                   f"Só entram os {num(len(ttv))} cards do período que já passaram da Integração "
-                   f"({pct(razao(chegou_int.sum(), len(sol)))} do total). Lead time = Fila de Implantação + "
-                   "Dependência externa + Integração.")
-        with card("ap_ttv", "Evolução mensal — TTV médio x cards recebidos", "Por mês de criação do card"):
-            ttv_m = ttv.groupby(sol.loc[ttv.index, "Mes"]).mean().reindex(meses_ap)
+        st.caption("TTV = criação do card até o fim da Integração (ativação técnica), somando o tempo em cada fila "
+                   "antes da ativação (sem BackOffice, Validação de Ambiente e Termo, que vêm depois). "
+                   "O TTV de todos os cards usa a curva de Kaplan-Meier: os cards ainda em andamento entram com o "
+                   "tempo que já acumularam, em vez de ficarem de fora; olhar só os já ativados deixa o número "
+                   "otimista. Lead time = Fila de Implantação + Dependência externa + Integração.")
+        e, d = st.columns(2, gap="medium")
+        with e, card("ap_km", "Curva de ativação", "% dos cards já ativados conforme os dias passam (Kaplan-Meier)"):
+            if curva_ttv.empty:
+                st.info("Nenhum card ativado no período.")
+            else:
+                x = np.concatenate([[0], curva_ttv.index.to_numpy()])
+                y = np.concatenate([[0], (1 - curva_ttv.to_numpy()) * 100])
+                fig = go.Figure(go.Scatter(x=x, y=y, mode="lines", line=dict(color=AZUL, width=3, shape="hv"),
+                                           hovertemplate="%{y:.0f}% ativados em até %{x:.0f} dias<extra></extra>"))
+                for marco in (30, 60, 90):
+                    v = ativados_ate(curva_ttv, marco) * 100
+                    fig.add_scatter(x=[marco], y=[v], mode="markers", marker=dict(color=AZUL_ESCURO, size=9),
+                                    showlegend=False, hoverinfo="skip")
+                    fig.add_annotation(x=marco, y=v, text=f"<b>{v:.0f}%</b> em {marco} dias", showarrow=False,
+                                       yshift=16, font=dict(size=12, color=AZUL_ESCURO), bgcolor="rgba(255,255,255,.85)")
+                if pd.notna(ttv_km):
+                    fig.add_hline(y=50, line_dash="dot", line_color=TINTA_SUAVE)
+                estilo(fig, 320, y_titulo="% ativados")
+                fig.update_yaxes(range=[0, 100], ticksuffix="%")
+                fig.update_xaxes(title=dict(text="Dias desde a criação do card"),
+                                 range=[0, max(min(x.max(), 180), 100) * 1.05])
+                grafico(fig, "ap_g_km")
+        with d, card("ap_ttv", "Ativados em até 30 dias, por mês", "Barras: cards recebidos · linha: % ativados em "
+                     "até 30 dias (só meses com 30+ dias de vida)"):
             rec_m = sol.groupby("Mes").size().reindex(meses_ap, fill_value=0)
+            limite = impl["Data Criacao"].max() - pd.Timedelta(days=30)  # data mais recente da planilha
+            ate30_m = []
+            for m in meses_ap:
+                g = base_km & (sol["Mes"] == m)
+                maduro = m.end_time <= limite
+                ate30_m.append(ativados_ate(kaplan_meier(dur_ttv[g], chegou_int[g]), 30) * 100
+                               if maduro and g.any() else np.nan)
             fig = go.Figure()
             fig.add_bar(name="Cards recebidos", x=rot_ap, y=rec_m.values, marker_color="#D6EEF3")
-            fig.add_scatter(name="TTV médio (dias)", x=rot_ap, y=ttv_m.values, yaxis="y2", mode="lines+markers+text",
-                            text=[f"{v:.0f}" if pd.notna(v) else "" for v in ttv_m.values], textposition="top center",
-                            line=dict(color=AZUL_ESCURO, width=3))
+            fig.add_scatter(name="% em 30 dias", x=rot_ap, y=ate30_m, yaxis="y2",
+                            mode="lines+markers+text", textposition="top center", line=dict(color=AZUL_ESCURO, width=3),
+                            text=[f"{v:.0f}%" if pd.notna(v) else "" for v in ate30_m])
             fig.update_layout(yaxis2=dict(overlaying="y", side="right"))
             estilo(fig, 320, legenda=True, y_titulo="Cards")
-            fig.update_layout(yaxis2=dict(showgrid=False, rangemode="tozero", title=dict(text="Dias")))
+            fig.update_layout(yaxis2=dict(showgrid=False, range=[0, 110], tickvals=[0, 25, 50, 75, 100],
+                                          ticksuffix="%", title=dict(text="% ativados em 30 dias")))
             grafico(fig, "ap_g_ttv")
-        ate30 = (ttv <= 30).mean() if len(ttv) else np.nan
-        fonte(f"Status Implantação — soma das 'Horas em …' por card. {pct(ate30)} dos cards chegaram à Integração em até 30 dias.")
+        fonte("Status Implantação — soma das 'Horas em …' por card; cards em andamento contados até hoje.")
 
     # ---- 8. Onboarding
     with st.container(key="slide_onb"):
